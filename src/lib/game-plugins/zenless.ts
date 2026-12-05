@@ -109,7 +109,14 @@ export async function validateZenlessRun(script: Script, signal?: AbortSignal, c
 
 const runZenless = nativeAdapter(zenlessLaunch)
 
-export const zenless: AdapterSpec = {
+function zenlessAccountTags(config: Input, account: Input) {
+  const instance = instanceIndex(account.instance ?? config.instance ?? 1)
+  const action = afterDone(config, account)
+  return [{ text: `实例：${instance}`, tone: 'primary' as const },
+    { text: `结束后：${afterDoneOptions.find(option => option.value === action)!.label}`, tone: 'info' as const }]
+}
+
+export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } = {
   id: 'zenless', title: '绝区零 · 原生一条龙', group: '游戏专项', supports: windowsOnly,
   description: '使用 OneDragon 启动器运行指定实例，并按配置处理运行后的游戏窗口。',
   scriptFields: [
@@ -122,6 +129,7 @@ export const zenless: AdapterSpec = {
     { key: 'afterDone', label: '结束后操作覆盖（可选）', kind: 'select', options: afterDoneOptions, hint: '留空时沿用托管设置。' },
   ],
   prepare: prepareZenless,
+  accountTags: zenlessAccountTags,
   validateRun: validateZenlessRun,
   async run(script, options) {
     await requireElevation(options.signal)
