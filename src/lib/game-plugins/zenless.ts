@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import type { AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
-import type { Input } from '@auto-mas/plugin-sdk/server/ui'
+import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { access } from 'node:fs/promises'
 import { executableField, optionalText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { profileOption } from '../../shared/game-plugins/profile-options.ts'
@@ -185,6 +185,22 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
   }
 }
 
+const credentialsSection = '登录凭证'
+const clientSection = '游戏客户端'
+const launchSection = '启动参数'
+const gameSections: Record<string, string> = {
+  gameRegion: credentialsSection, bilibiliAccountName: credentialsSection,
+  gamePath: clientSection, gameLanguage: clientSection, useCustomWinTitle: clientSection, customWinTitle: clientSection,
+}
+const accountGameFields = (): Field[] => gameFields().map(field => ({ ...field, section: gameSections[field.key] ?? launchSection }))
+
+const accountSections: FormSection[] = [
+  { title: '专项配置', description: '本账号使用的一条龙实例和任务，留空时沿用托管设置。' },
+  { title: credentialsSection, description: '写入所选实例的区服和登录信息。账号和密码加密保存，不会回显。' },
+  { title: clientSection, description: '写入所选实例的游戏路径、语言和窗口标题，留空沿用实例中的值。' },
+  { title: launchSection, description: '由 MAS 覆盖实例中的游戏启动参数。', collapsed: true },
+]
+
 function zenlessAccountTags(config: Input, account: Input) {
   if (configurationMode(config) === 'native') return [{ text: '一条龙原生直控', tone: 'primary' as const }]
   const instance = instanceIndex(account.instance ?? config.instance ?? 1)
@@ -213,12 +229,15 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     profileOption('instance', '一条龙实例覆盖（可选）', 'zenless.instances', 'scriptId'),
     { key: 'afterDone', label: '结束后操作覆盖（可选）', kind: 'select', options: afterDoneOptions, hint: '留空时沿用托管设置。' },
     { key: 'apps', kind: 'multiselect', label: '一条龙任务（按顺序，可选）', source: 'zenless.apps', sourceBy: 'scriptId',
-      hint: '启动前把所选任务按列表顺序启用并写入所选实例，其余任务停用；留空不改动实例。仅「按托管及账号选择实例」模式。' },
-    ...gameFields(),
-    { key: 'gameLogin', label: '登录账号', kind: 'password', hint: '加密保存，不回显；留空保持不变。写入所选实例的 game_account.yml。' },
-    { key: 'gamePassword', label: '登录密码', kind: 'password', hint: '加密保存，不回显；留空保持不变。' },
-    { key: 'clearCredentials', label: '清除已保存的登录账号和密码', kind: 'boolean', default: false },
+      hint: '按列表顺序启用所选任务并停用其余任务；留空不改动实例。仅「按托管及账号选择实例」模式。' },
+    ...accountGameFields(),
+    ...([
+      { key: 'gameLogin', label: '登录账号', kind: 'password', hint: '留空保持不变，写入所选实例的 game_account.yml。' },
+      { key: 'gamePassword', label: '登录密码', kind: 'password', hint: '留空保持不变。' },
+      { key: 'clearCredentials', label: '清除已保存的登录账号和密码', kind: 'boolean', default: false },
+    ] satisfies Field[]).map(field => ({ ...field, section: credentialsSection })),
   ],
+  accountSections,
   runDefaults: { attempts: 3, idleMinutes: 40 },
   fromLegacy: zenlessFromLegacy,
   prepare: prepareZenless,
