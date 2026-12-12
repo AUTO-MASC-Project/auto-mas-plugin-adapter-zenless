@@ -9,6 +9,9 @@ import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
 import type { Component, Field, Input, UiRegistry } from '@auto-mas/plugin-sdk/server/ui'
 import { parseDocument } from 'yaml'
 import { openNativeEditor, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { appCatalog, groupApps, readAppGroup } from './zenless-catalog.ts'
+import { accountPatch, appSelection, gameFields, gameValues, launchPatch, readInstance, regions, writeInstance } from './zenless-instance.ts'
+import { instanceDir } from './zenless-yaml.ts'
 
 const execute = promisify(execFile)
 const launcherNames = ['onedragon-runtimelauncher.exe', 'onedragon-launcher.exe']
@@ -39,7 +42,7 @@ async function readRegistry(root: string) {
   if (!Array.isArray(instances) || instances.some(item => !item || typeof item !== 'object' || !Number.isSafeInteger(item.idx) || item.idx < 1)
     || new Set(instances.map(item => item.idx)).size !== instances.length) throw new Error('一条龙实例列表无效或含重复编号')
   const instanceRun = Object.hasOwn(values, 'instance_run') ? values.instance_run : '全部实例'
-  return { directory, file, document, content, mode: info.mode, instances: instances as (Input & { idx: number })[],
+  return { root, directory, file, document, content, mode: info.mode, instances: instances as (Input & { idx: number })[],
     instanceRun, nativeAfterDone: values.after_done ?? '无' }
 }
 
@@ -77,7 +80,8 @@ export function zenlessConfigurationComponents(script: Script): Component[] {
   return [
     { type: 'table', title: '一条龙实例管理', query: 'zenless.native.registry', queryInput: fixed,
       columns: [{ key: 'name', label: '实例' }, { key: 'active', label: '当前实例' },
-        { key: 'participates', label: '参与一条龙' }, { key: 'forceLogin', label: '运行前切号' }] },
+        { key: 'participates', label: '参与一条龙' }, { key: 'forceLogin', label: '运行前切号' },
+        { key: 'region', label: '区服' }, { key: 'tasks', label: '启用的任务' }] },
     { type: 'metrics', title: '一条龙原生运行设置', query: 'zenless.native.settings', queryInput: fixed },
     { type: 'form', title: '新建一条龙实例', action: 'zenless.native.create', fixed, fields: [instanceName], submitLabel: '新建实例' },
     { type: 'form', title: '修改一条龙实例', action: 'zenless.native.instance', fixed, fields: [
@@ -90,6 +94,18 @@ export function zenlessConfigurationComponents(script: Script): Component[] {
         { value: 'true', label: '启用' }, { value: 'false', label: '停用' },
       ] },
     ], submitLabel: '保存实例' },
+    { type: 'form', title: '修改实例的游戏与任务', action: 'zenless.native.game', fixed, fields: [
+      instanceOption,
+      ...gameFields({ keep: true }),
+      { key: 'gameLogin', label: '登录账号', kind: 'password', hint: '留空表示不修改。' },
+      { key: 'gamePassword', label: '登录密码', kind: 'password', hint: '留空表示不修改。' },
+      { key: 'apps', kind: 'multiselect', label: '一条龙任务（按顺序）', source: 'zenless.native.apps', sourceBy: 'scriptId',
+        hint: '所选任务按列表顺序启用，其余任务停用；留空表示不修改任务编排。' },
+    ], submitLabel: '保存游戏与任务' },
+    { type: 'form', title: '删除一条龙实例', action: 'zenless.native.delete', fixed, fields: [
+      instanceOption,
+      { key: 'confirm', label: '确认删除该实例及其全部配置目录', kind: 'boolean', default: false, required: true },
+    ], submitLabel: '删除实例' },
     { type: 'form', title: '修改一条龙原生设置', action: 'zenless.native.settings', fixed, fields: [
       { key: 'runMode', label: '运行范围', kind: 'select', options: runModes },
       { key: 'afterDone', label: '结束后操作', kind: 'select', options: finishModes },
@@ -111,27 +127,31 @@ export function registerZenlessConfiguration(ctx: Context, adapter: string) {
     async function context(input: Input) {
       return readRegistry((await findProgram(input)).installRoot)
     }
-    async function update(input: Input, mutate: (registry: Awaited<ReturnType<typeof readRegistry>>, staged: (path: string) => void) => void | Promise<void>) {
+    type Registry = Awaited<ReturnType<typeof readRegistry>>
+    async function update(input: Input, mutate: (registry: Registry, staged: (path: string) => void, afterCommit: (task: () => Promise<void>) => void) => void | Promise<void>) {
       const { installRoot } = await findProgram(input)
       const release = runner.claimInstallation(installRoot)
       let slot: string | undefined
       const staged = (path: string) => { slot = path }
+      const commits: (() => Promise<void>)[] = []
       try {
         await assertIdle(installRoot)
         const registry = await readRegistry(installRoot)
         const before = registry.document.toString({ lineWidth: 0 })
-        await mutate(registry, staged)
+        await mutate(registry, staged, task => { commits.push(task) })
         const content = registry.document.toString({ lineWidth: 0 })
-        if (content === before) return
-        const temp = join(registry.directory, `.masc-${randomUUID()}.tmp`)
-        try {
-          await writeFile(temp, content, { flag: 'wx', mode: registry.mode })
-          if (await readFile(registry.file, 'utf8') !== registry.content) throw new Error('一条龙配置已变化，请刷新后重试')
-          await rename(temp, registry.file)
-        } catch (error) {
-          await rm(temp, { force: true }).catch(() => {})
-          throw error
+        if (content !== before) {
+          const temp = join(registry.directory, `.masc-${randomUUID()}.tmp`)
+          try {
+            await writeFile(temp, content, { flag: 'wx', mode: registry.mode })
+            if (await readFile(registry.file, 'utf8') !== registry.content) throw new Error('一条龙配置已变化，请刷新后重试')
+            await rename(temp, registry.file)
+          } catch (error) {
+            await rm(temp, { force: true }).catch(() => {})
+            throw error
+          }
         }
+        for (const task of commits) await task()
       } catch (error) {
         if (slot) {
           await rm(join(slot, 'game_account.yml'), { force: true }).catch(() => {})
@@ -142,16 +162,27 @@ export function registerZenlessConfiguration(ctx: Context, adapter: string) {
     }
     ui.scope(scope, undefined, {
       'zenless.native.registry': async input => {
-        const { instances } = await context(input)
-        return instances.map(instance => ({ id: String(instance.idx), name: label(instance),
-          active: instance.active === true ? '当前' : '',
-          participates: instance.active_in_od === true ? '参与' : '停用',
-          forceLogin: instance.force_login_before_run === true ? '启用' : '停用' }))
+        const { instances, root } = await context(input)
+        const catalog = await appCatalog(root).catch(() => [])
+        const known = new Map(catalog.map(app => [app.appId, app.name]))
+        return Promise.all(instances.map(async instance => {
+          const details = await readInstance(root, instance.idx).catch(() => undefined)
+          const tasks = details ? await readAppGroup(details.directory).catch(() => []) : []
+          return { id: String(instance.idx), name: label(instance),
+            region: regions.find(region => region.value === (details?.account.game_region ?? 'cn'))?.label ?? '',
+            tasks: tasks.filter(task => task.enabled).map(task => known.get(task.app_id) ?? task.app_id).join('、') || '无',
+            active: instance.active === true ? '当前' : '',
+            participates: instance.active_in_od === true ? '参与' : '停用',
+            forceLogin: instance.force_login_before_run === true ? '启用' : '停用' }
+        }))
       },
+      'zenless.native.apps': async input => groupApps(await appCatalog((await findProgram(input)).installRoot)).map(app => ({ value: app.appId, label: app.name })),
       'zenless.native.instances': async input => (await context(input)).instances.map(instance => ({ value: String(instance.idx), label: label(instance) })),
       'zenless.native.settings': async input => {
-        const { instanceRun, nativeAfterDone } = await context(input)
-        return [{ label: '运行范围', value: instanceRun === '全部实例' ? '全部参与实例' : '仅运行当前实例' },
+        const { instanceRun, nativeAfterDone, root } = await context(input)
+        const launchers = (await readdir(root).catch(() => [])).filter(name => launcherNames.includes(name.toLowerCase()))
+        return [{ label: '启动器', value: launchers.join('、') || '未找到' },
+          { label: '运行范围', value: instanceRun === '全部实例' ? '全部参与实例' : '仅运行当前实例' },
           { label: '结束后操作', value: String(nativeAfterDone) }]
       },
     }, {
@@ -165,6 +196,33 @@ export function registerZenlessConfiguration(ctx: Context, adapter: string) {
           if (input[key] !== 'true' && input[key] !== 'false') throw new Error('一条龙实例选项无效')
           document.setIn(['instance_list', index, nativeKey], input[key] === 'true')
         }
+      }),
+      'zenless.native.game': input => update(input, async ({ root, instances }) => {
+        const instance = getInstance(instances, input)
+        const values = gameValues(input)
+        const apps = appSelection(input.apps)
+        const login = typeof input.gameLogin === 'string' ? input.gameLogin.trim() : ''
+        const password = typeof input.gamePassword === 'string' ? input.gamePassword : ''
+        if (/[\u0000-\u001f]/u.test(login + password)) throw new Error('登录账号和密码必须是单行文本')
+        await writeInstance(root, instance.idx, {
+          account: accountPatch(values, { account: login, password }),
+          ...(values.manageLaunch ? { launch: launchPatch(values) } : {}),
+          apps,
+        })
+      }),
+      'zenless.native.delete': input => update(input, ({ root, document, instances }, _staged, afterCommit) => {
+        if (input.confirm !== true) throw new Error('请勾选确认后再删除实例')
+        const instance = getInstance(instances, input)
+        if (instance.active === true) throw new Error('不能删除当前实例，请先把另一个实例设为当前实例')
+        const index = instances.indexOf(instance)
+        document.deleteIn(['instance_list', index])
+        const directory = instanceDir(root, instance.idx)
+        afterCommit(async () => {
+          const info = await lstat(directory).catch(() => undefined)
+          if (!info) return
+          if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('实例目录不是普通目录，已从注册表移除但未删除文件')
+          await rm(directory, { recursive: true, force: true })
+        })
       }),
       'zenless.native.settings': input => update(input, ({ document }) => {
         for (const [key, nativeKey, options] of [['runMode', 'instance_run', runModes], ['afterDone', 'after_done', finishModes]] as const) {

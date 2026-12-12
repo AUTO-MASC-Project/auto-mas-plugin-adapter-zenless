@@ -152,6 +152,8 @@ async function followLogs(spec: LogFiles, consume: (line: string) => void) {
 export type NativeObservation = {
   consume(line: string, source: 'process' | 'file'): void
   readonly complete: boolean
+  /** How long the process may keep running on its own after `complete`, before it is stopped. Defaults to 1.5 s. */
+  readonly completionDelay?: number
   finish(processError?: unknown): void
 }
 
@@ -170,7 +172,7 @@ export async function runObservedProcess(script: Script, options: RunOptions, fi
   const interval = setInterval(() => {
     if (pending || logError) return
     pending = scan().then(() => {
-      if (closeOnCompletion && completedAt !== undefined && Date.now() - completedAt >= 1500) {
+      if (closeOnCompletion && completedAt !== undefined && Date.now() - completedAt >= (observation.completionDelay ?? 1500)) {
         completion.abort(new Error('上游任务已结束'))
       }
     }).catch(error => { logError = error }).finally(() => { pending = undefined })
