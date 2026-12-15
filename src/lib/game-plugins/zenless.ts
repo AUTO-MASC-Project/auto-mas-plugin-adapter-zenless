@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
-import type { AdapterSpec, ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
+import type { AdapterSpec, ManagedFiles, RunCredentials } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { access } from 'node:fs/promises'
@@ -139,23 +139,16 @@ function managedWriter(files: ManagedFiles): InstanceWriter {
 
 /**
  * Account fields to the chosen instance for this run only. Only values that really differ are written, and the
- * session restores them afterwards. Returns the changed files and the plaintext credentials to keep out of logs.
+ * session restores them afterwards. Returns the changed files; the host masks the revealed credentials in logs.
  */
-export async function applyAccount(root: string, instance: number, account: Input, files: ManagedFiles) {
+export async function applyAccount(root: string, instance: number, account: Input, files: ManagedFiles, credentials: RunCredentials | undefined) {
   const values = gameValues(account)
-  const credentials = await accountCredentials(account)
-  const changed = await writeInstance(root, instance, {
-    account: accountPatch(values, { account: credentials.gameLogin, password: credentials.gamePassword }),
+  const login = await accountCredentials(account, credentials)
+  return writeInstance(root, instance, {
+    account: accountPatch(values, { account: login.gameLogin, password: login.gamePassword }),
     ...(values.manageLaunch ? { launch: launchPatch(values) } : {}),
     apps: appSelection(account.apps),
   }, managedWriter(files))
-  return { changed, secrets: [credentials.gameLogin, credentials.gamePassword].filter(Boolean) }
-}
-
-/** Masks credentials in a line OneDragon or MASC is about to log. Values too short to be a real login would garble every line. */
-export function redactor(secrets: string[]) {
-  const sorted = [...new Set(secrets)].filter(secret => secret.length >= 4).sort((a, b) => b.length - a.length)
-  return (line: string) => sorted.reduce((text, secret) => text.split(secret).join('******'), line)
 }
 
 export async function zenlessApps(input: Input) {
@@ -174,22 +167,20 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
   const config = script.adapterConfig as Input ?? {}, account = script.accountConfig as Input ?? {}
   const launch = await zenlessLaunch(config, account)
   const instance = configurationMode(config) === 'native' ? undefined : instanceIndex(account.instance ?? config.instance ?? 1)
-  let redact = (line: string) => line
   if (instance !== undefined) {
     if (!options.files) throw new Error('宿主未提供托管文件会话，无法在运行期间写入一条龙实例配置')
-    const applied = await applyAccount(launch.cwd, instance, account, options.files)
-    redact = redactor(applied.secrets)
-    if (applied.changed.length) options.log(`已按账号配置临时更新一条龙实例 ${instance}（运行结束后还原）：${applied.changed.join('、')}`)
+    const changed = await applyAccount(launch.cwd, instance, account, options.files, options.credentials)
+    if (changed.length) options.log(`已按账号配置临时更新一条龙实例 ${instance}（运行结束后还原）：${changed.join('、')}`)
   }
   const catalog = await appCatalog(launch.cwd).catch(() => [])
   const names = new Map((await zenlessConfiguration(launch.cwd)).instances.map(item => [item.idx, typeof item.name === 'string' && item.name.trim() ? item.name.trim() : '实例']))
   const log = new ZenlessLog(new Set(catalog.map(app => app.name)), idx => `实例 ${idx} · ${names.get(idx) ?? '实例'}`, instance)
   const { logs, ...command } = launch
   try {
-    await runObservedProcess({ ...script, ...command }, { ...options, log: line => options.log(redact(line)) }, logs, {
+    await runObservedProcess({ ...script, ...command }, options, logs, {
       consume(line, source) {
         if (source !== 'file') return
-        for (const event of log.line(redact(line))) options.task?.(event)
+        for (const event of log.line(line)) options.task?.(event)
       },
       get complete() { return Boolean(log.fatal) || log.success },
       get completionDelay() { return log.fatal ? 0 : 30_000 },
@@ -266,14 +257,13 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     ...([
       { key: 'gameLogin', label: '登录账号', kind: 'password', hint: '留空保持不变。运行期间写入所选实例的 game_account.yml，结束后还原。' },
       { key: 'gamePassword', label: '登录密码', kind: 'password', hint: '留空保持不变。' },
-      { key: 'clearCredentials', label: '清除已保存的登录账号和密码', kind: 'boolean', default: false },
     ] satisfies Field[]).map(field => ({ ...field, section: credentialsSection })),
   ],
   accountSections,
   runDefaults: { attempts: 3, idleMinutes: 40 },
   fromLegacy: zenlessFromLegacy,
   prepare: prepareZenless,
-  prepareAccount: async (_script, input, previous) => prepareZenlessAccount(input, previous),
+  prepareAccount: async (_script, input) => prepareZenlessAccount(input),
   accountTags: zenlessAccountTags,
   detailComponents: zenlessConfigurationComponents,
   validateRun: validateZenlessRun,
