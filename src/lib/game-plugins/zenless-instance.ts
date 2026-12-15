@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import type { FieldCondition } from '@auto-mas/plugin-sdk/server/fields'
 import type { Field, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { optionalText } from '../../shared/game-plugins/native.ts'
 import { appCatalog, orderedGroup, readAppGroup } from './zenless-catalog.ts'
@@ -149,27 +150,34 @@ export function appSelection(value: unknown): string[] {
   return [...new Set(list as string[])]
 }
 
-/** Account and instance form fields shared by the account page and the instance editor. */
-export function gameFields(options: { visibleWhen?: Field['visibleWhen']; keep?: boolean } = {}): Field[] {
+/**
+ * Account and instance form fields shared by the account page and the instance editor. A caller's `visibleWhen` is combined with
+ * each field's own condition so both apply.
+ */
+export function gameFields(options: { visibleWhen?: FieldCondition; keep?: boolean } = {}): Field[] {
   const keep = options.keep ? [{ value: '', label: '不修改' }] : []
-  const visible = options.visibleWhen ? { visibleWhen: options.visibleWhen } : {}
   const hint = options.keep ? '留空表示不修改实例中的值。' : '留空沿用实例中已有的值。'
-  return [
-    { key: 'gameRegion', label: '游戏区服', kind: 'select', options: [...keep, ...regions], hint, ...visible },
-    { key: 'gamePath', label: '游戏路径（ZenlessZoneZero.exe）', kind: 'hostpath', hint, ...visible },
-    { key: 'bilibiliAccountName', label: 'B服账号名', hint: '区服为 B服 时用于选择登录账号。', visibleWhen: { key: 'gameRegion', equals: 'cn_b' } },
-    { key: 'gameLanguage', label: '游戏语言', kind: 'select', options: [...keep, ...languages], hint, ...visible },
-    { key: 'useCustomWinTitle', label: '使用自定义窗口标题', kind: 'boolean', default: false, ...visible },
-    { key: 'customWinTitle', label: '自定义窗口标题', visibleWhen: { key: 'useCustomWinTitle', equals: true } },
-    { key: 'manageLaunch', label: '由 MAS 覆盖启动参数', kind: 'boolean', default: false, ...visible,
+  const launchOn: FieldCondition = { key: 'launchArgument', equals: true }
+  const fields: Field[] = [
+    { key: 'gameRegion', label: '游戏区服', kind: 'select', options: [...keep, ...regions], hint },
+    { key: 'gamePath', label: '游戏路径（ZenlessZoneZero.exe）', kind: 'hostpath', maxLength: 1024, hint },
+    { key: 'bilibiliAccountName', label: 'B服账号名', maxLength: 100, hint: '区服为 B服 时用于选择登录账号。',
+      visibleWhen: { key: 'gameRegion', equals: 'cn_b' } },
+    { key: 'gameLanguage', label: '游戏语言', kind: 'select', options: [...keep, ...languages], hint },
+    { key: 'useCustomWinTitle', label: '使用自定义窗口标题', kind: 'boolean', default: false },
+    { key: 'customWinTitle', label: '自定义窗口标题', maxLength: 100, visibleWhen: { key: 'useCustomWinTitle', equals: true } },
+    { key: 'manageLaunch', label: '由 MAS 覆盖启动参数', kind: 'boolean', default: false,
       hint: '开启后，下列启动参数会整组写入实例；关闭时不改动实例中的启动参数。' },
     { key: 'launchArgument', label: '启用启动参数', kind: 'boolean', default: false, visibleWhen: { key: 'manageLaunch', equals: true },
       hint: '开启后一条龙用下列窗口尺寸、全屏、无边框和显示器参数启动游戏。' },
-    { key: 'screenSize', label: '窗口尺寸', kind: 'select', default: '1920x1080', options: screenSizes, visibleWhen: { key: 'launchArgument', equals: true } },
-    { key: 'fullScreen', label: '全屏', kind: 'select', default: '0', options: fullScreenModes, visibleWhen: { key: 'launchArgument', equals: true } },
-    { key: 'popupWindow', label: '无边框窗口', kind: 'boolean', default: false, visibleWhen: { key: 'launchArgument', equals: true } },
-    { key: 'monitor', label: '显示器序号', kind: 'select', default: '1', options: monitors, visibleWhen: { key: 'launchArgument', equals: true } },
-    { key: 'dx12', label: 'DX12（-use-d3d12）', kind: 'boolean', default: false, visibleWhen: { key: 'launchArgument', equals: true } },
-    { key: 'launchArgumentAdvance', label: '高级启动参数', visibleWhen: { key: 'launchArgument', equals: true }, hint: '原样传给游戏，多个参数用空格分隔。' },
+    { key: 'screenSize', label: '窗口尺寸', kind: 'select', default: '1920x1080', options: screenSizes, visibleWhen: launchOn },
+    { key: 'fullScreen', label: '全屏', kind: 'select', default: '0', options: fullScreenModes, visibleWhen: launchOn },
+    { key: 'popupWindow', label: '无边框窗口', kind: 'boolean', default: false, visibleWhen: launchOn },
+    { key: 'monitor', label: '显示器序号', kind: 'select', default: '1', options: monitors, visibleWhen: launchOn },
+    { key: 'dx12', label: 'DX12（-use-d3d12）', kind: 'boolean', default: false, visibleWhen: launchOn },
+    { key: 'launchArgumentAdvance', label: '高级启动参数', maxLength: 500, visibleWhen: launchOn, hint: '原样传给游戏，多个参数用空格分隔。' },
   ]
+  const outer = options.visibleWhen
+  if (!outer) return fields
+  return fields.map(field => ({ ...field, visibleWhen: field.visibleWhen ? { and: [outer, field.visibleWhen] } : outer }))
 }
