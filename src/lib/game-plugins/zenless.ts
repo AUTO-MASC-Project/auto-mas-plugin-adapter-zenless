@@ -1,15 +1,15 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
-import type { AdapterSpec, ManagedFiles, RunCredentials } from '@auto-mas/plugin-sdk/server/adapters'
+import type { AdapterSpec, ManagedFiles, RunCredentials, TargetClose } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
+import { NonRetryableError, type RunTarget } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { access } from 'node:fs/promises'
 import { executableField, optionalText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
 import { accountCredentials, hasCredentials, prepareZenlessAccount } from './zenless-account.ts'
 import { appCatalog, groupApps } from './zenless-catalog.ts'
 import { zenlessConfiguration, zenlessConfigurationComponents, zenlessIdle, zenlessProgram } from './zenless-configuration.ts'
-import { accountPatch, appSelection, gameFields, gameValues, launchPatch, writeInstance, type InstanceWriter } from './zenless-instance.ts'
+import { accountPatch, appSelection, gameFields, gameValues, isGameExecutable, launchPatch, writeInstance, type InstanceWriter } from './zenless-instance.ts'
 import { zenlessFromLegacy } from './zenless-legacy.ts'
 import { ZenlessLog } from './zenless-log.ts'
 
@@ -114,9 +114,18 @@ export async function validateZenlessRun(script: Script, signal?: AbortSignal, c
   signal?.throwIfAborted()
   const config = script.adapterConfig as Input ?? {}, account = script.accountConfig as Input ?? {}
   const launch = await zenlessLaunch(config, account)
-  if (configurationMode(config) === 'selected') {
-    const values = gameValues(account)
-    if (values.gamePath) await access(values.gamePath).catch(() => { throw new Error('账号设置的游戏路径不存在') })
+  const plan = script.target
+  if (configurationMode(config) === 'native') {
+    if (plan?.kind === 'pc') throw new Error('原生配置模式下一条龙使用实例自己的游戏路径，请不要为托管或账号选择游戏配置')
+  } else {
+    gameValues(account)
+    // Checked here as well as at run time, so a profile OneDragon cannot use is rejected before the run starts.
+    if (plan?.kind === 'pc' && plan.game) {
+      const { game } = plan
+      gamePath(game.name, game.launcher === 'starward'
+        ? [game.windowExecutable, game.installPath && join(game.installPath, 'ZenlessZoneZero.exe')]
+        : [game.command, game.windowExecutable])
+    }
     const apps = appSelection(account.apps)
     if (apps.length) {
       const known = new Set(groupApps(await appCatalog(launch.cwd)).map(app => app.appId))
@@ -138,14 +147,31 @@ function managedWriter(files: ManagedFiles): InstanceWriter {
 }
 
 /**
- * Account fields to the chosen instance for this run only. Only values that really differ are written, and the
- * session restores them afterwards. Returns the changed files; the host masks the revealed credentials in logs.
+ * The game path OneDragon launches, from the selected pc game profile. A launcher profile counts when its game process is
+ * given as an absolute path.
  */
-export async function applyAccount(root: string, instance: number, account: Input, files: ManagedFiles, credentials: RunCredentials | undefined) {
+function targetGamePath(target: RunTarget | undefined) {
+  if (target?.kind !== 'pc') return undefined
+  return gamePath(target.game.name, [target.game.executable, target.game.windowExecutable])
+}
+
+function gamePath(name: string, candidates: (string | undefined)[]) {
+  const path = candidates.find(value => value && /^(?:[a-z]:[\\/]|\\\\)/iu.test(value) && isGameExecutable(value))
+  if (!path) throw new NonRetryableError(`游戏配置「${name}」没有指向游戏本体 ZenlessZoneZero.exe 的完整路径，绝区零一条龙无法用它启动游戏`)
+  return path
+}
+
+/**
+ * Account fields and the selected game to the chosen instance for this run only. Only values that really differ are written,
+ * and the session restores them afterwards. Returns the changed files; the host masks the revealed credentials in logs.
+ */
+export async function applyAccount(root: string, instance: number, account: Input, files: ManagedFiles, credentials: RunCredentials | undefined, target?: RunTarget) {
   const values = gameValues(account)
   const login = await accountCredentials(account, credentials)
+  const gamePath = targetGamePath(target)
   return writeInstance(root, instance, {
-    account: accountPatch(values, { account: login.gameLogin, password: login.gamePassword }),
+    account: { ...accountPatch(values, { account: login.gameLogin, password: login.gamePassword }),
+      ...(gamePath ? { game_path: gamePath, platform: 'PC' } : {}) },
     ...(values.manageLaunch ? { launch: launchPatch(values) } : {}),
     apps: appSelection(account.apps),
   }, managedWriter(files))
@@ -156,20 +182,13 @@ export async function zenlessApps(input: Input) {
   return groupApps(await appCatalog(installRoot)).map(app => ({ value: app.appId, label: app.name }))
 }
 
-/** Best-effort: the launcher's own `-c` is the main path, this covers crashes and manual stops. */
-function closeGame() {
-  if (process.platform !== 'win32') return Promise.resolve()
-  return new Promise<void>(resolve => execFile('taskkill', ['/F', '/IM', 'ZenlessZoneZero.exe'],
-    { windowsHide: true, timeout: 8000 }, () => resolve()))
-}
-
 async function runZenless(script: Script, options: Parameters<AdapterSpec['run']>[1]) {
   const config = script.adapterConfig as Input ?? {}, account = script.accountConfig as Input ?? {}
   const launch = await zenlessLaunch(config, account)
   const instance = configurationMode(config) === 'native' ? undefined : instanceIndex(account.instance ?? config.instance ?? 1)
   if (instance !== undefined) {
     if (!options.files) throw new Error('宿主未提供托管文件会话，无法在运行期间写入一条龙实例配置')
-    const changed = await applyAccount(launch.cwd, instance, account, options.files, options.credentials)
+    const changed = await applyAccount(launch.cwd, instance, account, options.files, options.credentials, options.target)
     if (changed.length) options.log(`已按账号配置临时更新一条龙实例 ${instance}（运行结束后还原）：${changed.join('、')}`)
   }
   const catalog = await appCatalog(launch.cwd).catch(() => [])
@@ -195,8 +214,26 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
       },
     }, true)
   } finally {
-    if (launch.args.includes('-c')) await closeGame()
+    // Without a selected game profile the host closes nothing (docs/contracts/targets.md §2.10). OneDragon's own `-c` is the main
+    // path; this covers crashes and manual stops, as before.
+    if (launch.args.includes('-c') && options.target?.kind !== 'pc') await closeGame()
   }
+}
+
+function closeGame() {
+  if (process.platform !== 'win32') return Promise.resolve()
+  return new Promise<void>(resolve => execFile('taskkill', ['/F', '/IM', 'ZenlessZoneZero.exe'],
+    { windowsHide: true, timeout: 8000 }, () => resolve()))
+}
+
+/**
+ * The host closes the selected game when OneDragon is told to close it (`-c`), which also covers crashes and manual stops.
+ * Native mode leaves closing to OneDragon's own setting.
+ */
+function zenlessClose(script: Readonly<Script>): TargetClose {
+  const config = script.adapterConfig as Input ?? {}
+  if (configurationMode(config) === 'native') return 'never'
+  return afterDone(config, script.accountConfig as Input ?? {}) === 'close-game' ? 'always' : 'never'
 }
 
 const credentialsSection = '登录凭证'
@@ -204,14 +241,14 @@ const clientSection = '游戏客户端'
 const launchSection = '启动参数'
 const gameSections: Record<string, string> = {
   gameRegion: credentialsSection, bilibiliAccountName: credentialsSection,
-  gamePath: clientSection, gameLanguage: clientSection, useCustomWinTitle: clientSection, customWinTitle: clientSection,
+  gameLanguage: clientSection, useCustomWinTitle: clientSection, customWinTitle: clientSection,
 }
 const accountGameFields = (): Field[] => gameFields().map(field => ({ ...field, section: gameSections[field.key] ?? launchSection }))
 
 const accountSections: FormSection[] = [
   { title: '专项配置', description: '本账号使用的一条龙实例和任务，留空时沿用托管设置。' },
   { title: credentialsSection, description: '运行期间写入所选实例的区服和登录信息，运行结束后还原。账号和密码加密保存，不会回显。' },
-  { title: clientSection, description: '运行期间写入所选实例的游戏路径、语言和窗口标题，留空沿用实例中的值。' },
+  { title: clientSection, description: '运行期间写入所选实例的语言和窗口标题，留空沿用实例中的值。游戏路径取自所选的启动目标。' },
   { title: launchSection, description: '由 MAS 覆盖实例中的游戏启动参数。', collapsed: true },
 ]
 
@@ -233,10 +270,13 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     { kind: 'isolation.plaintext', summary: '运行期间一条龙实例配置中含明文账号和密码',
       reason: '绝区零一条龙的登录功能只能读取明文账号密码',
       scope: ['config/<NN>/game_account.yml#account', 'config/<NN>/game_account.yml#password'] },
+    { kind: 'target.self-launch', summary: '游戏由绝区零一条龙启动，MASC 只提供游戏路径',
+      reason: '一条龙要自己启动游戏并完成登录与切换账号，宿主无法代替', scope: ['pc'] },
     { kind: 'credential.handoff', summary: '运行时解密账号保存的登录账号和密码，交给绝区零一条龙用于切换账号',
       reason: '绝区零一条龙没有接收凭据的参数或接口，只能从实例配置读取明文账号密码；运行结束后由 MASC 还原，运行日志中会隐去',
       scope: ['gameLogin', 'gamePassword'] },
   ],
+  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], close: zenlessClose },
   description: '使用 OneDragon 启动器运行指定实例，并按配置处理运行后的游戏窗口。',
   scriptFields: [
     executableField('OneDragon 启动器（集成或原始）'),

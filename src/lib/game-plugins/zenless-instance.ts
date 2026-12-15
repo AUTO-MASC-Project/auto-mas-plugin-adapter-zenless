@@ -50,17 +50,14 @@ function line(input: Input, key: string, label: string, max = 260) {
   return value
 }
 
-function gamePath(value: string) {
-  if (value && !/(?:^|[\\/])ZenlessZoneZero\.exe$/iu.test(value)) throw new Error('游戏路径必须是游戏本体 ZenlessZoneZero.exe')
-  return value
-}
+/** Whether a path names the game itself, which is what the instance's `game_path` must point at. */
+export const isGameExecutable = (value: string) => /(?:^|[\\/])ZenlessZoneZero\.exe$/iu.test(value)
 
 /** Game and launch values that are saved on an account or applied to an instance, after validation. */
 export function gameValues(input: Input) {
   return {
     gameRegion: oneOf(input.gameRegion, regions, '游戏区服'),
     gameLanguage: oneOf(input.gameLanguage, languages, '游戏语言'),
-    gamePath: gamePath(line(input, 'gamePath', '游戏路径', 1024)),
     bilibiliAccountName: line(input, 'bilibiliAccountName', 'B服账号名', 100),
     useCustomWinTitle: input.useCustomWinTitle === true,
     customWinTitle: line(input, 'customWinTitle', '自定义窗口标题', 100),
@@ -81,10 +78,10 @@ export function gameValues(input: Input) {
  */
 export function accountPatch(values: ReturnType<typeof gameValues>, credentials: { account?: string; password?: string } = {}) {
   const patch: Record<string, unknown> = {}
-  for (const [key, value] of [['game_path', values.gamePath], ['game_region', values.gameRegion], ['game_language', values.gameLanguage],
+  for (const [key, value] of [['game_region', values.gameRegion], ['game_language', values.gameLanguage],
     ['account', credentials.account ?? ''], ['password', credentials.password ?? ''],
     ['bilibili_account_name', values.bilibiliAccountName]] as const) if (value) patch[key] = value
-  if (values.gameRegion || values.gamePath) patch.platform = 'PC'
+  if (values.gameRegion) patch.platform = 'PC'
   // Only touched when the account really sets a title, so an instance that already has one is not switched off by an untouched account.
   if (values.useCustomWinTitle || values.customWinTitle) patch.use_custom_win_title = values.useCustomWinTitle
   if (values.customWinTitle) patch.custom_win_title = values.customWinTitle
@@ -160,7 +157,6 @@ export function gameFields(options: { visibleWhen?: FieldCondition; keep?: boole
   const launchOn: FieldCondition = { key: 'launchArgument', equals: true }
   const fields: Field[] = [
     { key: 'gameRegion', label: '游戏区服', kind: 'select', options: [...keep, ...regions], hint },
-    { key: 'gamePath', label: '游戏路径（ZenlessZoneZero.exe）', kind: 'hostpath', maxLength: 1024, hint },
     { key: 'bilibiliAccountName', label: 'B服账号名', maxLength: 100, hint: '区服为 B服 时用于选择登录账号。',
       visibleWhen: { key: 'gameRegion', equals: 'cn_b' } },
     { key: 'gameLanguage', label: '游戏语言', kind: 'select', options: [...keep, ...languages], hint },

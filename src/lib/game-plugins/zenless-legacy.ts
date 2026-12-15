@@ -35,8 +35,6 @@ export function zenlessFromLegacy(legacy: { type: string; config: Input }, scope
   const game = object(data.Game), dragon = object(data.OneDragon)
   const region = oneOf(game.GameRegion, regions)
   if (region) out.gameRegion = region
-  const path = absolute(text(game.GamePath))
-  if (path && /ZenlessZoneZero\.exe$/iu.test(path)) out.gamePath = path
   const language = oneOf(game.GameLanguage, languages)
   if (language) out.gameLanguage = language
   const bilibili = text(game.BilibiliAccountName)
