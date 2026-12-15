@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { Field, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { optionalText } from '../../shared/game-plugins/native.ts'
 import { appCatalog, orderedGroup, readAppGroup } from './zenless-catalog.ts'
-import { instanceDir, patchYaml, readYaml } from './zenless-yaml.ts'
+import { instanceDir, readYaml } from './zenless-yaml.ts'
 
 /** Same labels and values as the upstream `ZZZOD_GAME_REGION_LABELS`. */
 export const regions = [
@@ -120,19 +120,24 @@ export async function readInstance(root: string, idx: number) {
   return { directory, account, game }
 }
 
-/** Writes account, launch and task values into an instance. Returns the files that changed. */
+/** Sets top level keys of one instance YAML file, creating it when missing. Returns whether it wrote anything. */
+export type InstanceWriter = (path: string, label: string, patch: Record<string, unknown>) => Promise<boolean>
+
+/** Writes account, launch and task values into an instance through `write`. Returns the files that changed. */
 export async function writeInstance(root: string, idx: number, update: {
   account?: Record<string, unknown>; launch?: Record<string, unknown>; apps?: string[]
-}) {
+}, write: InstanceWriter) {
   const { directory, account, game } = await readInstance(root, idx)
   const changed: string[] = []
   const accountPatchValues = update.account ? changedOnly(account, update.account, defaultGameAccount) : {}
-  if (Object.keys(accountPatchValues).length && await patchYaml(join(directory, 'game_account.yml'), '实例账号配置', accountPatchValues)) changed.push('game_account.yml')
+  if (Object.keys(accountPatchValues).length && await write(join(directory, 'game_account.yml'), '实例账号配置', accountPatchValues)) changed.push('game_account.yml')
   const launchValues = update.launch ? changedOnly(game, update.launch, defaultLaunchArgs) : {}
-  if (Object.keys(launchValues).length && await patchYaml(join(directory, 'game.yml'), '实例游戏配置', launchValues)) changed.push('game.yml')
+  if (Object.keys(launchValues).length && await write(join(directory, 'game.yml'), '实例游戏配置', launchValues)) changed.push('game.yml')
   if (update.apps?.length) {
+    const path = join(directory, 'one_dragon', '_group.yml')
     const group = orderedGroup(await readAppGroup(directory), await appCatalog(root), update.apps)
-    if (await patchYaml(join(directory, 'one_dragon', '_group.yml'), '一条龙任务编排', { app_list: group })) changed.push('_group.yml')
+    const current = (await readYaml(path, '一条龙任务编排')).data.app_list
+    if (JSON.stringify(current) !== JSON.stringify(group) && await write(path, '一条龙任务编排', { app_list: group })) changed.push('_group.yml')
   }
   return changed
 }

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
-import type { AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
+import type { AdapterSpec, ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { access } from 'node:fs/promises'
@@ -8,8 +8,8 @@ import { executableField, optionalText, runObservedProcess, windowsOnly } from '
 import { profileOption } from '../../shared/game-plugins/profile-options.ts'
 import { accountCredentials, hasCredentials, prepareZenlessAccount } from './zenless-account.ts'
 import { appCatalog, groupApps } from './zenless-catalog.ts'
-import { zenlessConfiguration, zenlessConfigurationComponents, zenlessProgram } from './zenless-configuration.ts'
-import { accountPatch, appSelection, gameFields, gameValues, launchPatch, writeInstance } from './zenless-instance.ts'
+import { zenlessConfiguration, zenlessConfigurationComponents, zenlessIdle, zenlessProgram } from './zenless-configuration.ts'
+import { accountPatch, appSelection, gameFields, gameValues, launchPatch, writeInstance, type InstanceWriter } from './zenless-instance.ts'
 import { zenlessFromLegacy } from './zenless-legacy.ts'
 import { ZenlessLog } from './zenless-log.ts'
 
@@ -127,15 +127,35 @@ export async function validateZenlessRun(script: Script, signal?: AbortSignal, c
   await requireElevation(signal, check)
 }
 
-/** Account fields to the chosen instance before launch. Only values that really differ are written. */
-async function applyAccount(root: string, instance: number, account: Input) {
+/** Instance writes of a run go through the host session, which puts the original values back when the run ends. */
+function managedWriter(files: ManagedFiles): InstanceWriter {
+  return async (path, _label, patch) => {
+    const leaves = Object.entries(patch).map(([key, value]): [string[], unknown] => [[key], value])
+    if (!leaves.length) return false
+    await files.patch(path, leaves, { format: 'yaml', create: true })
+    return true
+  }
+}
+
+/**
+ * Account fields to the chosen instance for this run only. Only values that really differ are written, and the
+ * session restores them afterwards. Returns the changed files and the plaintext credentials to keep out of logs.
+ */
+export async function applyAccount(root: string, instance: number, account: Input, files: ManagedFiles) {
   const values = gameValues(account)
   const credentials = await accountCredentials(account)
-  return writeInstance(root, instance, {
+  const changed = await writeInstance(root, instance, {
     account: accountPatch(values, { account: credentials.gameLogin, password: credentials.gamePassword }),
     ...(values.manageLaunch ? { launch: launchPatch(values) } : {}),
     apps: appSelection(account.apps),
-  })
+  }, managedWriter(files))
+  return { changed, secrets: [credentials.gameLogin, credentials.gamePassword].filter(Boolean) }
+}
+
+/** Masks credentials in a line OneDragon or MASC is about to log. Values too short to be a real login would garble every line. */
+export function redactor(secrets: string[]) {
+  const sorted = [...new Set(secrets)].filter(secret => secret.length >= 4).sort((a, b) => b.length - a.length)
+  return (line: string) => sorted.reduce((text, secret) => text.split(secret).join('******'), line)
 }
 
 export async function zenlessApps(input: Input) {
@@ -154,19 +174,22 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
   const config = script.adapterConfig as Input ?? {}, account = script.accountConfig as Input ?? {}
   const launch = await zenlessLaunch(config, account)
   const instance = configurationMode(config) === 'native' ? undefined : instanceIndex(account.instance ?? config.instance ?? 1)
+  let redact = (line: string) => line
   if (instance !== undefined) {
-    const changed = await applyAccount(launch.cwd, instance, account)
-    if (changed.length) options.log(`已按账号配置更新一条龙实例 ${instance}：${changed.join('、')}`)
+    if (!options.files) throw new Error('宿主未提供托管文件会话，无法在运行期间写入一条龙实例配置')
+    const applied = await applyAccount(launch.cwd, instance, account, options.files)
+    redact = redactor(applied.secrets)
+    if (applied.changed.length) options.log(`已按账号配置临时更新一条龙实例 ${instance}（运行结束后还原）：${applied.changed.join('、')}`)
   }
   const catalog = await appCatalog(launch.cwd).catch(() => [])
   const names = new Map((await zenlessConfiguration(launch.cwd)).instances.map(item => [item.idx, typeof item.name === 'string' && item.name.trim() ? item.name.trim() : '实例']))
   const log = new ZenlessLog(new Set(catalog.map(app => app.name)), idx => `实例 ${idx} · ${names.get(idx) ?? '实例'}`, instance)
   const { logs, ...command } = launch
   try {
-    await runObservedProcess({ ...script, ...command }, options, logs, {
+    await runObservedProcess({ ...script, ...command }, { ...options, log: line => options.log(redact(line)) }, logs, {
       consume(line, source) {
         if (source !== 'file') return
-        for (const event of log.line(line)) options.task?.(event)
+        for (const event of log.line(redact(line))) options.task?.(event)
       },
       get complete() { return Boolean(log.fatal) || log.success },
       get completionDelay() { return log.fatal ? 0 : 30_000 },
@@ -196,8 +219,8 @@ const accountGameFields = (): Field[] => gameFields().map(field => ({ ...field, 
 
 const accountSections: FormSection[] = [
   { title: '专项配置', description: '本账号使用的一条龙实例和任务，留空时沿用托管设置。' },
-  { title: credentialsSection, description: '写入所选实例的区服和登录信息。账号和密码加密保存，不会回显。' },
-  { title: clientSection, description: '写入所选实例的游戏路径、语言和窗口标题，留空沿用实例中的值。' },
+  { title: credentialsSection, description: '运行期间写入所选实例的区服和登录信息，运行结束后还原。账号和密码加密保存，不会回显。' },
+  { title: clientSection, description: '运行期间写入所选实例的游戏路径、语言和窗口标题，留空沿用实例中的值。' },
   { title: launchSection, description: '由 MAS 覆盖实例中的游戏启动参数。', collapsed: true },
 ]
 
@@ -214,6 +237,15 @@ function zenlessAccountTags(config: Input, account: Input) {
 
 export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } = {
   id: 'zenless', title: '绝区零 · 原生一条龙', group: '游戏专项', supports: windowsOnly,
+  isolation: { mode: 'managed', idle: zenlessIdle },
+  exceptions: [
+    { kind: 'isolation.plaintext', summary: '运行期间一条龙实例配置中含明文账号和密码',
+      reason: '绝区零一条龙的登录功能只能读取明文账号密码',
+      scope: ['config/<NN>/game_account.yml#account', 'config/<NN>/game_account.yml#password'] },
+    { kind: 'credential.handoff', summary: '运行时解密账号保存的登录账号和密码，交给绝区零一条龙用于切换账号',
+      reason: '绝区零一条龙没有接收凭据的参数或接口，只能从实例配置读取明文账号密码；运行结束后由 MASC 还原，运行日志中会隐去',
+      scope: ['gameLogin', 'gamePassword'] },
+  ],
   description: '使用 OneDragon 启动器运行指定实例，并按配置处理运行后的游戏窗口。',
   scriptFields: [
     executableField('OneDragon 启动器（集成或原始）'),
@@ -232,7 +264,7 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
       hint: '按列表顺序启用所选任务并停用其余任务；留空不改动实例。仅「按托管及账号选择实例」模式。' },
     ...accountGameFields(),
     ...([
-      { key: 'gameLogin', label: '登录账号', kind: 'password', hint: '留空保持不变，写入所选实例的 game_account.yml。' },
+      { key: 'gameLogin', label: '登录账号', kind: 'password', hint: '留空保持不变。运行期间写入所选实例的 game_account.yml，结束后还原。' },
       { key: 'gamePassword', label: '登录密码', kind: 'password', hint: '留空保持不变。' },
       { key: 'clearCredentials', label: '清除已保存的登录账号和密码', kind: 'boolean', default: false },
     ] satisfies Field[]).map(field => ({ ...field, section: credentialsSection })),

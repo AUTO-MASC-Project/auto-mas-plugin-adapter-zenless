@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Context } from 'cordis'
 import type { Runner, Script } from '@auto-mas/plugin-sdk/server/execution'
@@ -11,7 +11,7 @@ import { parseDocument } from 'yaml'
 import { openNativeEditor, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { appCatalog, groupApps, readAppGroup } from './zenless-catalog.ts'
 import { accountPatch, appSelection, gameFields, gameValues, launchPatch, readInstance, regions, writeInstance } from './zenless-instance.ts'
-import { instanceDir } from './zenless-yaml.ts'
+import { instanceDir, patchYaml } from './zenless-yaml.ts'
 
 const execute = promisify(execFile)
 const launcherNames = ['onedragon-runtimelauncher.exe', 'onedragon-launcher.exe']
@@ -62,7 +62,8 @@ function getInstance(instances: Awaited<ReturnType<typeof readRegistry>>['instan
   return selected
 }
 
-async function assertIdle(root: string) {
+/** Whether a OneDragon launcher or its Python runtime from this installation is running. */
+async function oneDragonRunning(root: string) {
   const error = windowsOnly()
   if (error) throw new Error(error)
   const { stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
@@ -72,7 +73,32 @@ async function assertIdle(root: string) {
     '$names = @("OneDragon-RuntimeLauncher", "OneDragon-Launcher", "python", "pythonw")',
     'Get-Process | Where-Object { $_.ProcessName -in $names -and ($_.Path -and $_.Path.StartsWith($root, $compare) -or !$_.Path -and $_.ProcessName -like "OneDragon-*") } | Select-Object -ExpandProperty Id',
   ].join('\n')], { env: { ...process.env, MAS_ZZZOD_ROOT: root + '\\' }, timeout: 8000, windowsHide: true, shell: false })
-  if (stdout.trim()) throw new Error('请先关闭该安装目录的一条龙进程')
+  return Boolean(stdout.trim())
+}
+
+async function assertIdle(root: string) {
+  if (await oneDragonRunning(root)) throw new Error('请先关闭该安装目录的一条龙进程')
+}
+
+/** The installation that owns a managed instance file `<root>/config/NN/...`. */
+export function installRootOf(file: string) {
+  const match = /^(.*)[\\/]config[\\/]\d+[\\/][^]*$/u.exec(file)
+  return match ? match[1]! : dirname(file)
+}
+
+/**
+ * Idle check for undoing instance values a crashed run left behind: OneDragon must not be running from any of the
+ * installations, or it could save the run's values again after they are restored.
+ */
+export async function zenlessIdle(files: string[]): Promise<true | string> {
+  for (const root of new Set(files.map(installRootOf))) {
+    try {
+      if (await oneDragonRunning(root)) return `绝区零一条龙正在运行（${root}），关闭后再还原实例配置`
+    } catch (error) {
+      return `无法确认绝区零一条龙是否在运行：${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+  return true
 }
 
 export function zenlessConfigurationComponents(script: Script): Component[] {
@@ -208,7 +234,7 @@ export function registerZenlessConfiguration(ctx: Context, adapter: string) {
           account: accountPatch(values, { account: login, password }),
           ...(values.manageLaunch ? { launch: launchPatch(values) } : {}),
           apps,
-        })
+        }, patchYaml)
       }),
       'zenless.native.delete': input => update(input, ({ root, document, instances }, _staged, afterCommit) => {
         if (input.confirm !== true) throw new Error('请勾选确认后再删除实例')
