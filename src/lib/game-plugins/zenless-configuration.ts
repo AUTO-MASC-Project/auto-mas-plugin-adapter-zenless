@@ -5,11 +5,12 @@ import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { Context } from 'cordis'
 import type { Runner, Script } from '@auto-mas/plugin-sdk/server/execution'
+import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
 import type { Component, Field, Input, UiRegistry } from '@auto-mas/plugin-sdk/server/ui'
 import { parseDocument } from 'yaml'
 import { openNativeEditor, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
-import { appCatalog, groupApps, readAppGroup } from './zenless-catalog.ts'
+import { appCatalog, readAppGroup } from './zenless-catalog.ts'
 import { accountPatch, appSelection, gameFields, gameValues, launchPatch, readInstance, regions, writeInstance } from './zenless-instance.ts'
 import { instanceDir, patchYaml } from './zenless-yaml.ts'
 
@@ -25,7 +26,7 @@ const instanceName: Field = { key: 'name', label: '实例名称', required: true
 
 async function readRegistry(root: string) {
   const directory = join(root, 'config')
-  const file = join(directory, 'one_dragon.yml')
+  const file = registryFile(root)
   const folder = await lstat(directory)
   if (!folder.isDirectory() || folder.isSymbolicLink()) throw new Error('一条龙配置目录路径无效')
   const info = await lstat(file)
@@ -46,6 +47,9 @@ async function readRegistry(root: string) {
     instanceRun, nativeAfterDone: values.after_done ?? '无' }
 }
 
+/** The instance registry `config/one_dragon.yml` every instance list is read from. */
+export const registryFile = (root: string) => join(root, 'config', 'one_dragon.yml')
+
 export async function zenlessConfiguration(root: string) {
   const { instances, instanceRun, nativeAfterDone } = await readRegistry(root)
   return { instances, onlyActive: instanceRun !== '全部实例', nativeAfterDone }
@@ -54,6 +58,18 @@ export async function zenlessConfiguration(root: string) {
 function label(instance: Input) {
   const name = typeof instance.name === 'string' ? instance.name.trim() : ''
   return `${instance.idx} · ${name || '实例'}`
+}
+
+/** All instances of the registry with string values, for the native configuration forms. */
+export const zenlessNativeInstances: OptionSourceSpec = {
+  cache: {
+    key: async ({ config }) => (await zenlessProgram(config)).installRoot,
+    watch: async ({ config }) => [registryFile((await zenlessProgram(config)).installRoot)],
+  },
+  async resolve({ config }) {
+    const { instances } = await readRegistry((await zenlessProgram(config)).installRoot)
+    return instances.map(instance => ({ value: String(instance.idx), label: label(instance) }))
+  },
 }
 
 function getInstance(instances: Awaited<ReturnType<typeof readRegistry>>['instances'], input: Input) {
@@ -125,7 +141,7 @@ export function zenlessConfigurationComponents(script: Script): Component[] {
       ...gameFields({ keep: true }),
       { key: 'gameLogin', label: '登录账号', kind: 'password', hint: '留空表示不修改。' },
       { key: 'gamePassword', label: '登录密码', kind: 'password', hint: '留空表示不修改。' },
-      { key: 'apps', kind: 'multiselect', label: '一条龙任务（按顺序）', source: 'zenless.native.apps', sourceBy: 'scriptId',
+      { key: 'apps', kind: 'multiselect', label: '一条龙任务（按顺序）', source: 'zenless.apps', sourceBy: 'scriptId',
         hint: '所选任务按列表顺序启用，其余任务停用；留空表示不修改任务编排。' },
     ], submitLabel: '保存游戏与任务' },
     { type: 'form', title: '删除一条龙实例', action: 'zenless.native.delete', fixed, fields: [
@@ -202,8 +218,6 @@ export function registerZenlessConfiguration(ctx: Context, adapter: string) {
             forceLogin: instance.force_login_before_run === true ? '启用' : '停用' }
         }))
       },
-      'zenless.native.apps': async input => groupApps(await appCatalog((await findProgram(input)).installRoot)).map(app => ({ value: app.appId, label: app.name })),
-      'zenless.native.instances': async input => (await context(input)).instances.map(instance => ({ value: String(instance.idx), label: label(instance) })),
       'zenless.native.settings': async input => {
         const { instanceRun, nativeAfterDone, root } = await context(input)
         const launchers = (await readdir(root).catch(() => [])).filter(name => launcherNames.includes(name.toLowerCase()))

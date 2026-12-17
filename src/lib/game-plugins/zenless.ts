@@ -2,13 +2,16 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import type { AdapterSpec, ManagedFiles, RunCredentials, TargetClose } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
+import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { NonRetryableError, type RunTarget } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { executableField, optionalText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
 import { accountCredentials, hasCredentials, prepareZenlessAccount } from './zenless-account.ts'
 import { appCatalog, groupApps } from './zenless-catalog.ts'
-import { zenlessConfiguration, zenlessConfigurationComponents, zenlessIdle, zenlessProgram } from './zenless-configuration.ts'
+import {
+  registryFile, zenlessConfiguration, zenlessConfigurationComponents, zenlessIdle, zenlessNativeInstances, zenlessProgram,
+} from './zenless-configuration.ts'
 import { accountPatch, appSelection, gameFields, gameValues, isGameExecutable, launchPatch, writeInstance, type InstanceWriter } from './zenless-instance.ts'
 import { zenlessFromLegacy } from './zenless-legacy.ts'
 import { ZenlessLog } from './zenless-log.ts'
@@ -33,11 +36,18 @@ function instanceIndex(value: unknown) {
   return instance
 }
 
-export async function zenlessInstances(input: Input) {
-  if (configurationMode(input) === 'native') return []
-  const { instances, onlyActive } = await zenlessConfiguration((await zenlessProgram(input)).installRoot)
-  return instances.filter(item => (!onlyActive || item.active === true) && instances.filter(candidate => candidate.idx === item.idx).length === 1)
-    .map(item => ({ value: item.idx, label: `${item.idx} · ${typeof item.name === 'string' && item.name.trim() ? item.name : '实例'}` }))
+/** Instances a run may select, with numeric values; none in native mode, where OneDragon picks them itself. */
+const zenlessInstances: OptionSourceSpec = {
+  cache: {
+    key: async ({ config }) => configurationMode(config) === 'native' ? 'native' : (await zenlessProgram(config)).installRoot,
+    watch: async ({ config }) => configurationMode(config) === 'native' ? [] : [registryFile((await zenlessProgram(config)).installRoot)],
+  },
+  async resolve({ config }) {
+    if (configurationMode(config) === 'native') return []
+    const { instances, onlyActive } = await zenlessConfiguration((await zenlessProgram(config)).installRoot)
+    return instances.filter(item => (!onlyActive || item.active === true) && instances.filter(candidate => candidate.idx === item.idx).length === 1)
+      .map(item => ({ value: item.idx, label: `${item.idx} · ${typeof item.name === 'string' && item.name.trim() ? item.name : '实例'}` }))
+  },
 }
 
 async function checkInstance(directory: string, instance: number) {
@@ -177,9 +187,23 @@ export async function applyAccount(root: string, instance: number, account: Inpu
   }, managedWriter(files))
 }
 
-export async function zenlessApps(input: Input) {
-  const { installRoot } = await zenlessProgram(input)
-  return groupApps(await appCatalog(installRoot)).map(app => ({ value: app.appId, label: app.name }))
+/**
+ * One-dragon tasks, parsed from the constant declarations under `src/zzz_od/application` and store plugins. Edits inside
+ * nested files do not change the watched folders, so the list is also reread every 10 minutes.
+ */
+const zenlessApps: OptionSourceSpec = {
+  localFormat: true,
+  cache: {
+    key: async ({ config }) => (await zenlessProgram(config)).installRoot,
+    watch: async ({ config }) => {
+      const { installRoot } = await zenlessProgram(config)
+      return [join(installRoot, 'src', 'zzz_od', 'application'), join(installRoot, 'plugins')]
+    },
+    ttl: 10 * 60_000,
+  },
+  async resolve({ config }) {
+    return groupApps(await appCatalog((await zenlessProgram(config)).installRoot)).map(app => ({ value: app.appId, label: app.name }))
+  },
 }
 
 async function runZenless(script: Script, options: Parameters<AdapterSpec['run']>[1]) {
@@ -275,7 +299,14 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     { kind: 'credential.handoff', summary: '运行时解密账号保存的登录账号和密码，交给绝区零一条龙用于切换账号',
       reason: '绝区零一条龙没有接收凭据的参数或接口，只能从实例配置读取明文账号密码；运行结束后由 MASC 还原，运行日志中会隐去',
       scope: ['gameLogin', 'gamePassword'] },
+    { kind: 'option.local-format', summary: '一条龙任务列表解析一条龙 Python 源码中的常量声明',
+      reason: '任务目录解析一条龙源码中的常量声明', scope: ['zenless.apps'] },
   ],
+  optionSources: {
+    'zenless.instances': zenlessInstances,
+    'zenless.native.instances': zenlessNativeInstances,
+    'zenless.apps': zenlessApps,
+  },
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], close: zenlessClose },
   description: '使用 OneDragon 启动器运行指定实例，并按配置处理运行后的游戏窗口。',
   scriptFields: [
@@ -283,7 +314,7 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     { key: 'configurationMode', label: '一条龙配置来源', kind: 'select', default: 'selected', options: [
       { value: 'selected', label: '按托管及账号选择实例' }, { value: 'native', label: '一条龙原生直控' },
     ] },
-    { ...profileOption('instance', '默认一条龙实例', 'zenless.instances', 'command'), default: 1,
+    { ...profileOption('instance', '默认一条龙实例', 'zenless.instances', 'command'), default: 1, sourceInputs: ['configurationMode'],
       visibleWhen: { key: 'configurationMode', equals: 'selected' } },
     { key: 'afterDone', label: '结束后操作', kind: 'select', default: 'close-game', options: afterDoneOptions,
       visibleWhen: { key: 'configurationMode', equals: 'selected' } },
