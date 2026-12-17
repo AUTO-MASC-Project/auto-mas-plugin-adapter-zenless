@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import type { AdapterSpec, ManagedFiles, RunCredentials, TargetClose } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
+import { serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { NonRetryableError, type RunTarget } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
@@ -308,6 +309,8 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     'zenless.apps': zenlessApps,
   },
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], close: zenlessClose },
+  // The plugin has no server field yet, so every account follows the CN server (docs/contracts/plans.md §4).
+  gameClock: serverClock('国服', 8, 4),
   description: '使用 OneDragon 启动器运行指定实例，并按配置处理运行后的游戏窗口。',
   scriptFields: [
     executableField('OneDragon 启动器（集成或原始）'),
@@ -320,9 +323,9 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
       visibleWhen: { key: 'configurationMode', equals: 'selected' } },
   ],
   accountFields: [
-    profileOption('instance', '一条龙实例覆盖（可选）', 'zenless.instances', 'scriptId'),
-    { key: 'afterDone', label: '结束后操作覆盖（可选）', kind: 'select', options: afterDoneOptions, hint: '留空时沿用托管设置。' },
-    { key: 'apps', kind: 'multiselect', label: '一条龙任务（按顺序，可选）', source: 'zenless.apps', sourceBy: 'scriptId',
+    { ...profileOption('instance', '一条龙实例覆盖（可选）', 'zenless.instances', 'scriptId'), plannable: true },
+    { key: 'afterDone', label: '结束后操作覆盖（可选）', kind: 'select', options: afterDoneOptions, hint: '留空时沿用托管设置。', plannable: true },
+    { key: 'apps', kind: 'multiselect', label: '一条龙任务（按顺序，可选）', source: 'zenless.apps', sourceBy: 'scriptId', plannable: true,
       hint: '按列表顺序启用所选任务并停用其余任务；留空不改动实例。仅「按托管及账号选择实例」模式。' },
     ...accountGameFields(),
     ...([
