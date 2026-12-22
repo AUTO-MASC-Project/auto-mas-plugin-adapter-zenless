@@ -13,7 +13,7 @@ import { appCatalog, groupApps } from './zenless-catalog.ts'
 import {
   registryFile, zenlessConfiguration, zenlessConfigurationComponents, zenlessIdle, zenlessNativeInstances, zenlessProgram,
 } from './zenless-configuration.ts'
-import { accountPatch, appSelection, gameFields, gameValues, isGameExecutable, launchPatch, writeInstance, type InstanceWriter } from './zenless-instance.ts'
+import { accountPatch, appSelection, gameFields, gameValues, isGameExecutable, writeInstance, type InstanceWriter } from './zenless-instance.ts'
 import { zenlessFromLegacy } from './zenless-legacy.ts'
 import { ZenlessLog } from './zenless-log.ts'
 
@@ -29,6 +29,11 @@ function afterDone(config: Input, account: Input = {}) {
   const value = optionalText(account, 'afterDone') || optionalText(config, 'afterDone') || 'close-game'
   if (!afterDoneOptions.some(option => option.value === value)) throw new Error('一条龙结束后操作无效')
   return value
+}
+
+/** The account's own end action, or undefined when it keeps the default (the script setting, or OneDragon's in native mode). */
+function accountAfterDone(account: Input) {
+  return optionalText(account, 'afterDone') ? afterDone({}, account) : undefined
 }
 
 function instanceIndex(value: unknown) {
@@ -49,6 +54,15 @@ const zenlessInstances: OptionSourceSpec = {
     return instances.filter(item => (!onlyActive || item.active === true) && instances.filter(candidate => candidate.idx === item.idx).length === 1)
       .map(item => ({ value: item.idx, label: `${item.idx} · ${typeof item.name === 'string' && item.name.trim() ? item.name : '实例'}` }))
   },
+}
+
+/**
+ * The instances OneDragon runs in native mode: the current one with 「仅运行当前」, otherwise every instance taking part.
+ * Account values are laid over each of them for the run.
+ */
+async function nativeParticipants(root: string) {
+  const { instances, onlyActive } = await zenlessConfiguration(root)
+  return (onlyActive ? instances.filter(item => item.active === true) : instances.filter(item => item.active_in_od === true)).map(item => item.idx)
 }
 
 async function checkInstance(directory: string, instance: number) {
@@ -82,8 +96,10 @@ export async function zenlessLaunch(config: Input, account: Input) {
     const active = instances.filter(instance => instance.active === true)
     if (active.length !== 1) throw new Error('请在绝区零一条龙中设置一个当前实例')
     if (!onlyActive && !instances.some(instance => instance.active_in_od === true)) throw new Error('请至少选择一个参与一条龙的实例')
-    if (nativeAfterDone === '关机') throw new Error('MASC 调度不执行关机。请先在一条龙配置中修改结束后操作')
-    args = ['-o', ...(nativeAfterDone === '关闭游戏' ? ['-c'] : [])]
+    // A filled account end action overrides OneDragon's own setting, like every other account field.
+    const action = accountAfterDone(account)
+    if (!action && nativeAfterDone === '关机') throw new Error('MASC 调度不执行关机。请先在一条龙配置中修改结束后操作，或在账号中填写结束后操作')
+    args = ['-o', ...((action ? action === 'close-game' : nativeAfterDone === '关闭游戏') ? ['-c'] : [])]
   } else {
     const instance = instanceIndex(account.instance ?? config.instance ?? 1)
     await checkInstance(cwd, instance)
@@ -126,23 +142,22 @@ export async function validateZenlessRun(script: Script, signal?: AbortSignal, c
   const config = script.adapterConfig as Input ?? {}, account = script.accountConfig as Input ?? {}
   const launch = await zenlessLaunch(config, account)
   const plan = script.target
-  if (configurationMode(config) === 'native') {
-    if (plan?.kind === 'pc') throw new Error('原生配置模式下一条龙使用实例自己的游戏路径，请不要为托管或账号选择游戏配置')
-  } else {
-    gameValues(account)
-    // Checked here as well as at run time, so a profile OneDragon cannot use is rejected before the run starts.
-    if (plan?.kind === 'pc' && plan.game) {
-      const { game } = plan
-      gamePath(game.name, game.launcher === 'starward'
-        ? [game.windowExecutable, game.installPath && join(game.installPath, 'ZenlessZoneZero.exe')]
-        : [game.command, game.windowExecutable])
-    }
-    const apps = appSelection(account.apps)
-    if (apps.length) {
-      const known = new Set(groupApps(await appCatalog(launch.cwd)).map(app => app.appId))
-      const missing = apps.filter(app => !known.has(app))
-      if (missing.length) throw new Error(`一条龙任务 ${missing.join('、')} 不在当前安装的任务目录中`)
-    }
+  gameValues(account)
+  if (configurationMode(config) === 'native' && hasCredentials(account) && (await nativeParticipants(launch.cwd)).length > 1) {
+    throw new Error(multipleLogins)
+  }
+  // Checked here as well as at run time, so a profile OneDragon cannot use is rejected before the run starts.
+  if (plan?.kind === 'pc' && plan.game) {
+    const { game } = plan
+    gamePath(game.name, game.launcher === 'starward'
+      ? [game.windowExecutable, game.installPath && join(game.installPath, 'ZenlessZoneZero.exe')]
+      : [game.command, game.windowExecutable])
+  }
+  const apps = appSelection(account.apps)
+  if (apps.length) {
+    const known = new Set(groupApps(await appCatalog(launch.cwd)).map(app => app.appId))
+    const missing = apps.filter(app => !known.has(app))
+    if (missing.length) throw new Error(`一条龙任务 ${missing.join('、')} 不在当前安装的任务目录中`)
   }
   await requireElevation(signal, check)
 }
@@ -172,9 +187,12 @@ function gamePath(name: string, candidates: (string | undefined)[]) {
   return path
 }
 
+const multipleLogins = '原生直控有多个实例参与一条龙，无法写入同一份登录凭证；请改用按实例选择或清空登录凭证'
+
 /**
- * Account fields and the selected game to the chosen instance for this run only. Only values that really differ are written,
- * and the session restores them afterwards. Returns the changed files; the host masks the revealed credentials in logs.
+ * Account fields and the selected game to one instance for this run only: filled values override the instance, empty ones keep
+ * it. Only values that really differ are written, and the session restores them afterwards. Returns the changed files; the host
+ * masks the revealed credentials in logs.
  */
 export async function applyAccount(root: string, instance: number, account: Input, files: ManagedFiles, credentials: RunCredentials | undefined, target?: RunTarget) {
   const values = gameValues(account)
@@ -183,7 +201,7 @@ export async function applyAccount(root: string, instance: number, account: Inpu
   return writeInstance(root, instance, {
     account: { ...accountPatch(values, { account: login.gameLogin, password: login.gamePassword }),
       ...(gamePath ? { game_path: gamePath, platform: 'PC' } : {}) },
-    ...(values.manageLaunch ? { launch: launchPatch(values) } : {}),
+    launch: values,
     apps: appSelection(account.apps),
   }, managedWriter(files))
 }
@@ -210,11 +228,15 @@ const zenlessApps: OptionSourceSpec = {
 async function runZenless(script: Script, options: Parameters<AdapterSpec['run']>[1]) {
   const config = script.adapterConfig as Input ?? {}, account = script.accountConfig as Input ?? {}
   const launch = await zenlessLaunch(config, account)
-  const instance = configurationMode(config) === 'native' ? undefined : instanceIndex(account.instance ?? config.instance ?? 1)
-  if (instance !== undefined) {
-    if (!options.files) throw new Error('宿主未提供托管文件会话，无法在运行期间写入一条龙实例配置')
-    const changed = await applyAccount(launch.cwd, instance, account, options.files, options.credentials, options.target)
-    if (changed.length) options.log(`已按账号配置临时更新一条龙实例 ${instance}（运行结束后还原）：${changed.join('、')}`)
+  const native = configurationMode(config) === 'native'
+  const instance = native ? undefined : instanceIndex(account.instance ?? config.instance ?? 1)
+  // Native mode lays the account over every instance OneDragon runs; one login cannot go into several of them.
+  const targets = instance === undefined ? await nativeParticipants(launch.cwd) : [instance]
+  if (targets.length > 1 && hasCredentials(account)) throw new NonRetryableError(multipleLogins)
+  if (!options.files) throw new Error('宿主未提供托管文件会话，无法在运行期间写入一条龙实例配置')
+  for (const idx of targets) {
+    const changed = await applyAccount(launch.cwd, idx, account, options.files, options.credentials, options.target)
+    if (changed.length) options.log(`已按账号配置临时更新一条龙实例 ${idx}（运行结束后还原）：${changed.join('、')}`)
   }
   const catalog = await appCatalog(launch.cwd).catch(() => [])
   const names = new Map((await zenlessConfiguration(launch.cwd)).instances.map(item => [item.idx, typeof item.name === 'string' && item.name.trim() ? item.name.trim() : '实例']))
@@ -253,12 +275,12 @@ function closeGame() {
 
 /**
  * The host closes the selected game when OneDragon is told to close it (`-c`), which also covers crashes and manual stops.
- * Native mode leaves closing to OneDragon's own setting.
+ * Native mode leaves closing to OneDragon's own setting unless the account sets an end action.
  */
 function zenlessClose(script: Readonly<Script>): TargetClose {
-  const config = script.adapterConfig as Input ?? {}
-  if (configurationMode(config) === 'native') return 'never'
-  return afterDone(config, script.accountConfig as Input ?? {}) === 'close-game' ? 'always' : 'never'
+  const config = script.adapterConfig as Input ?? {}, account = script.accountConfig as Input ?? {}
+  const action = configurationMode(config) === 'native' ? accountAfterDone(account) : afterDone(config, account)
+  return action === 'close-game' ? 'always' : 'never'
 }
 
 const credentialsSection = '登录凭证'
@@ -271,20 +293,21 @@ const gameSections: Record<string, string> = {
 const accountGameFields = (): Field[] => gameFields().map(field => ({ ...field, section: gameSections[field.key] ?? launchSection,
   ...field.key === 'launchArgumentAdvance' && { level: 4 as const } }))
 
+const overrideNote = '填写的项在运行期间写入实例，留空沿用实例，结束后还原。'
+
 const accountSections: FormSection[] = [
   { title: '专项配置', description: '本账号使用的一条龙实例和任务，留空时沿用托管设置。' },
-  { title: credentialsSection, level: 2, description: '运行期间写入所选实例的区服和登录信息，运行结束后还原。账号和密码加密保存，不会回显。' },
-  { title: clientSection, level: 3, description: '运行期间写入所选实例的语言和窗口标题，留空沿用实例中的值。游戏路径取自所选的启动目标。' },
-  { title: launchSection, level: 3, description: '由 MAS 覆盖实例中的游戏启动参数。', collapsed: true },
+  { title: credentialsSection, level: 2, description: `${overrideNote}原生直控时写入参与本次一条龙的实例。账号和密码加密保存，不会回显。` },
+  { title: clientSection, level: 3, description: `${overrideNote}游戏路径取自所选的启动目标。` },
+  { title: launchSection, level: 3, description: overrideNote, collapsed: true },
 ]
 
 function zenlessAccountTags(config: Input, account: Input) {
-  if (configurationMode(config) === 'native') return [{ text: '一条龙原生直控', tone: 'primary' as const }]
-  const instance = instanceIndex(account.instance ?? config.instance ?? 1)
-  const action = afterDone(config, account)
+  const native = configurationMode(config) === 'native'
+  const action = native ? accountAfterDone(account) : afterDone(config, account)
   const apps = appSelection(account.apps).length
-  return [{ text: `实例：${instance}`, tone: 'primary' as const },
-    { text: `结束后：${afterDoneOptions.find(option => option.value === action)!.label}`, tone: 'info' as const },
+  return [{ text: native ? '一条龙原生直控' : `实例：${instanceIndex(account.instance ?? config.instance ?? 1)}`, tone: 'primary' as const },
+    ...(action ? [{ text: `结束后：${afterDoneOptions.find(option => option.value === action)!.label}`, tone: 'info' as const }] : []),
     ...(apps ? [{ text: `任务：${apps} 项`, tone: 'info' as const }] : []),
     ...(hasCredentials(account) ? [{ text: '已保存登录', tone: 'success' as const }] : [])]
 }
@@ -303,6 +326,9 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
       scope: ['gameLogin', 'gamePassword'] },
     { kind: 'option.local-format', summary: '一条龙任务列表解析一条龙 Python 源码中的常量声明',
       reason: '任务目录解析一条龙源码中的常量声明', scope: ['zenless.apps'] },
+    { kind: 'isolation.partial-override', summary: '原生直控有多个实例参与一条龙时，不能使用账号的登录账号和密码',
+      reason: '一条龙每个实例各自读取自己的登录凭证，一份账号凭证不能同时写进多个实例，因此运行前报错',
+      scope: ['native:gameLogin', 'native:gamePassword'] },
   ],
   optionSources: {
     'zenless.instances': zenlessInstances,
@@ -325,13 +351,15 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
   ],
   accountFields: [
     { ...profileOption('instance', '一条龙实例覆盖（可选）', 'zenless.instances', 'scriptId'), level: 3, plannable: true },
-    { key: 'afterDone', label: '结束后操作覆盖（可选）', level: 3, kind: 'select', options: afterDoneOptions, hint: '留空时沿用托管设置。', plannable: true },
+    { key: 'afterDone', label: '结束后操作覆盖（可选）', level: 3, kind: 'select', options: afterDoneOptions,
+      hint: '留空时沿用托管设置；原生直控时沿用一条龙自己的结束后操作。', plannable: true },
     { key: 'apps', kind: 'multiselect', label: '一条龙任务（按顺序，可选）', level: 2, source: 'zenless.apps', sourceBy: 'scriptId', plannable: true,
-      hint: '按列表顺序启用所选任务并停用其余任务；留空不改动实例。仅「按托管及账号选择实例」模式。' },
+      hint: '按列表顺序启用所选任务并停用其余任务；留空不改动实例。' },
     ...accountGameFields(),
     ...([
-      { key: 'gameLogin', label: '登录账号', kind: 'password', hint: '留空保持不变。运行期间写入所选实例的 game_account.yml，结束后还原。' },
-      { key: 'gamePassword', label: '登录密码', kind: 'password', hint: '留空保持不变。' },
+      { key: 'gameLogin', label: '登录账号', kind: 'password',
+        hint: '留空沿用实例。运行期间写入实例的 game_account.yml，结束后还原。原生直控有多个实例参与一条龙时不能填写。' },
+      { key: 'gamePassword', label: '登录密码', kind: 'password', hint: '留空沿用实例。' },
     ] satisfies Field[]).map(field => ({ ...field, section: credentialsSection })),
   ],
   accountSections,

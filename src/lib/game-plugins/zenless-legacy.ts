@@ -43,7 +43,6 @@ export function zenlessFromLegacy(legacy: { type: string; config: Input }, scope
   const title = text(game.CustomWinTitle)
   if (title) out.customWinTitle = title
   if (game.LaunchArgument === true) {
-    out.manageLaunch = true
     out.launchArgument = true
     const size = oneOf(game.ScreenSize, screenSizes)
     if (size) out.screenSize = size

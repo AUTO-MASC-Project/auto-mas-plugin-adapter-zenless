@@ -11,7 +11,7 @@ import type { Component, Field, Input, UiRegistry } from '@auto-mas/plugin-sdk/s
 import { parseDocument } from 'yaml'
 import { openNativeEditor, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { appCatalog, readAppGroup } from './zenless-catalog.ts'
-import { accountPatch, appSelection, gameFields, gameValues, launchPatch, readInstance, regions, writeInstance } from './zenless-instance.ts'
+import { accountPatch, appSelection, gameFields, gameValues, readInstance, regions, writeInstance } from './zenless-instance.ts'
 import { instanceDir, patchYaml } from './zenless-yaml.ts'
 
 const execute = promisify(execFile)
@@ -246,7 +246,7 @@ export function registerZenlessConfiguration(ctx: Context, adapter: string) {
         if (/[\u0000-\u001f]/u.test(login + password)) throw new Error('登录账号和密码必须是单行文本')
         await writeInstance(root, instance.idx, {
           account: accountPatch(values, { account: login, password }),
-          ...(values.manageLaunch ? { launch: launchPatch(values) } : {}),
+          launch: values,
           apps,
         }, patchYaml)
       }),
