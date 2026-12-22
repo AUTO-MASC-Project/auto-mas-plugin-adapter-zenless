@@ -268,13 +268,14 @@ const gameSections: Record<string, string> = {
   gameRegion: credentialsSection, bilibiliAccountName: credentialsSection,
   gameLanguage: clientSection, useCustomWinTitle: clientSection, customWinTitle: clientSection,
 }
-const accountGameFields = (): Field[] => gameFields().map(field => ({ ...field, section: gameSections[field.key] ?? launchSection }))
+const accountGameFields = (): Field[] => gameFields().map(field => ({ ...field, section: gameSections[field.key] ?? launchSection,
+  ...field.key === 'launchArgumentAdvance' && { level: 4 as const } }))
 
 const accountSections: FormSection[] = [
   { title: '专项配置', description: '本账号使用的一条龙实例和任务，留空时沿用托管设置。' },
-  { title: credentialsSection, description: '运行期间写入所选实例的区服和登录信息，运行结束后还原。账号和密码加密保存，不会回显。' },
-  { title: clientSection, description: '运行期间写入所选实例的语言和窗口标题，留空沿用实例中的值。游戏路径取自所选的启动目标。' },
-  { title: launchSection, description: '由 MAS 覆盖实例中的游戏启动参数。', collapsed: true },
+  { title: credentialsSection, level: 2, description: '运行期间写入所选实例的区服和登录信息，运行结束后还原。账号和密码加密保存，不会回显。' },
+  { title: clientSection, level: 3, description: '运行期间写入所选实例的语言和窗口标题，留空沿用实例中的值。游戏路径取自所选的启动目标。' },
+  { title: launchSection, level: 3, description: '由 MAS 覆盖实例中的游戏启动参数。', collapsed: true },
 ]
 
 function zenlessAccountTags(config: Input, account: Input) {
@@ -323,9 +324,9 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
       visibleWhen: { key: 'configurationMode', equals: 'selected' } },
   ],
   accountFields: [
-    { ...profileOption('instance', '一条龙实例覆盖（可选）', 'zenless.instances', 'scriptId'), plannable: true },
-    { key: 'afterDone', label: '结束后操作覆盖（可选）', kind: 'select', options: afterDoneOptions, hint: '留空时沿用托管设置。', plannable: true },
-    { key: 'apps', kind: 'multiselect', label: '一条龙任务（按顺序，可选）', source: 'zenless.apps', sourceBy: 'scriptId', plannable: true,
+    { ...profileOption('instance', '一条龙实例覆盖（可选）', 'zenless.instances', 'scriptId'), level: 3, plannable: true },
+    { key: 'afterDone', label: '结束后操作覆盖（可选）', level: 3, kind: 'select', options: afterDoneOptions, hint: '留空时沿用托管设置。', plannable: true },
+    { key: 'apps', kind: 'multiselect', label: '一条龙任务（按顺序，可选）', level: 2, source: 'zenless.apps', sourceBy: 'scriptId', plannable: true,
       hint: '按列表顺序启用所选任务并停用其余任务；留空不改动实例。仅「按托管及账号选择实例」模式。' },
     ...accountGameFields(),
     ...([
