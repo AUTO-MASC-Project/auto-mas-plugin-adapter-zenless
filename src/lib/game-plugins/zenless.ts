@@ -335,7 +335,7 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     'zenless.native.instances': zenlessNativeInstances,
     'zenless.apps': zenlessApps,
   },
-  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], close: zenlessClose },
+  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], desktopSession: true, close: zenlessClose },
   // The plugin has no server field yet, so every account follows the CN server (docs/contracts/plans.md §4).
   gameClock: serverClock('国服', 8, 4),
   description: '使用 OneDragon 启动器运行指定实例，并按配置处理运行后的游戏窗口。',
