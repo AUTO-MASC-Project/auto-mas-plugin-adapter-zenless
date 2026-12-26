@@ -1,12 +1,8 @@
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { fullScreenModes, languages, monitors, regions, screenSizes, splitDx12 } from './zenless-instance.ts'
 
-const launchers = ['OneDragon-RuntimeLauncher.exe', 'OneDragon-Launcher.exe']
 const object = (value: unknown): Input => value && typeof value === 'object' && !Array.isArray(value) ? value as Input : {}
 const text = (value: unknown) => typeof value === 'string' && value.trim() && !value.includes('[redacted]') ? value.trim() : undefined
-const absolute = (value: string | undefined) => value && /^(?:[a-z]:[\\/]|\\\\|\/)/iu.test(value) ? value : undefined
 const oneOf = (value: unknown, options: { value: string }[]) => options.some(option => option.value === String(value)) ? String(value) : undefined
 /** Ciphertext or placeholders of the original store: not usable as a login. */
 const readable = (value: string | undefined) => value && !/^(?:gAAAA|enc:|ENC\()/u.test(value) && !/^[A-Za-z0-9+/=_-]{80,}$/u.test(value) ? value : undefined
@@ -24,14 +20,10 @@ function legacyApps(value: unknown): string[] | undefined {
 
 /** Maps the original ZZZ-OD configuration (`ZzzOdConfig`, `ZzzOdUserConfig`) to this adapter's form values. */
 export function zenlessFromLegacy(legacy: { type: string; config: Input }, scope: 'script' | 'account'): Input {
+  // The program is registered on the script program page and selected by the user.
+  if (scope === 'script') return {}
   const data = object(legacy.config)
   const out: Input = {}
-  if (scope === 'script') {
-    const root = absolute(text(object(data.Info).RootPath))
-    const command = root && launchers.map(name => join(root, name)).find(path => existsSync(path))
-    if (command) out.command = command
-    return out
-  }
   const game = object(data.Game), dragon = object(data.OneDragon)
   const region = oneOf(game.GameRegion, regions)
   if (region) out.gameRegion = region

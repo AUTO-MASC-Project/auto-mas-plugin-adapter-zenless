@@ -1,0 +1,31 @@
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { InstallationProvider, InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
+import { existingPath } from '../../shared/game-plugins/native.ts'
+
+/** 绝区零一条龙的脚本程序类型。 */
+export const zenlessKind = 'zenless'
+/** The integrated launcher comes first when a folder has both. */
+export const launcherNames = ['OneDragon-RuntimeLauncher.exe', 'OneDragon-Launcher.exe']
+
+async function findLauncher(root: string) {
+  for (const name of launcherNames) {
+    if (await stat(join(root, name)).then(info => info.isFile(), () => false)) return existingPath(join(root, name), 'OneDragon 启动器')
+  }
+  throw new Error(`目录中没有 ${launcherNames.join(' 或 ')}`)
+}
+
+/** The launcher and folder of the selected script program. */
+export async function zenlessProgram(installation: Pick<InstallationSnapshot, 'path'> | undefined) {
+  if (!installation?.path) throw new Error('请选择绝区零一条龙（在「脚本程序」页登记）')
+  return { command: await findLauncher(installation.path), installRoot: installation.path }
+}
+
+/** Without an updater: the OneDragon launcher updates its code itself when it starts. */
+export const zenlessProvider: InstallationProvider = {
+  label: '绝区零一条龙', pathKind: 'directory', pathHint: '选择含 OneDragon 启动器（集成或原始）的目录。一条龙启动时自行更新。',
+  async inspect(path) {
+    await findLauncher(path)
+    return { name: '绝区零一条龙' }
+  },
+}

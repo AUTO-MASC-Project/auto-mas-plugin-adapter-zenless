@@ -9,14 +9,13 @@ import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-source
 import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
 import type { Component, Field, Input, UiRegistry } from '@auto-mas/plugin-sdk/server/ui'
 import { parseDocument } from 'yaml'
-import { openNativeEditor, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { openNativeEditor, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { appCatalog, readAppGroup } from './zenless-catalog.ts'
 import { accountPatch, appSelection, gameFields, gameValues, readInstance, regions, writeInstance } from './zenless-instance.ts'
+import { launcherNames, zenlessProgram } from './zenless-program.ts'
 import { instanceDir, patchYaml } from './zenless-yaml.ts'
 
 const execute = promisify(execFile)
-const launcherNames = ['onedragon-runtimelauncher.exe', 'onedragon-launcher.exe']
-export const zenlessProgram = (input: Input) => prepareExecutable(input, 'OneDragon 启动器', launcherNames)
 
 const runModes = [{ value: '全部实例', label: '全部参与实例' }, { value: '仅运行当前', label: '仅运行当前实例' }]
 const finishModes = [{ value: '无', label: '保留游戏' }, { value: '关闭游戏', label: '关闭游戏' }]
@@ -63,11 +62,11 @@ function label(instance: Input) {
 /** All instances of the registry with string values, for the native configuration forms. */
 export const zenlessNativeInstances: OptionSourceSpec = {
   cache: {
-    key: async ({ config }) => (await zenlessProgram(config)).installRoot,
-    watch: async ({ config }) => [registryFile((await zenlessProgram(config)).installRoot)],
+    key: async ({ installation }) => (await zenlessProgram(installation)).installRoot,
+    watch: async ({ installation }) => [registryFile((await zenlessProgram(installation)).installRoot)],
   },
-  async resolve({ config }) {
-    const { instances } = await readRegistry((await zenlessProgram(config)).installRoot)
+  async resolve({ installation }) {
+    const { instances } = await readRegistry((await zenlessProgram(installation)).installRoot)
     return instances.map(instance => ({ value: String(instance.idx), label: label(instance) }))
   },
 }
@@ -164,7 +163,7 @@ export function registerZenlessConfiguration(ctx: Context, adapter: string) {
     async function findProgram(input: Input) {
       const script = scripts.get(requiredText(input, 'scriptId', '托管 ID'))
       if (!script || script.adapter !== adapter) throw new Error('未找到对应的绝区零托管')
-      return zenlessProgram(script.adapterConfig as Input ?? {})
+      return zenlessProgram(script.installationId ? scripts.installation(script.installationId) : undefined)
     }
     async function context(input: Input) {
       return readRegistry((await findProgram(input)).installRoot)
@@ -220,7 +219,7 @@ export function registerZenlessConfiguration(ctx: Context, adapter: string) {
       },
       'zenless.native.settings': async input => {
         const { instanceRun, nativeAfterDone, root } = await context(input)
-        const launchers = (await readdir(root).catch(() => [])).filter(name => launcherNames.includes(name.toLowerCase()))
+        const launchers = (await readdir(root).catch(() => [])).filter(name => launcherNames.some(launcher => launcher.toLowerCase() === name.toLowerCase()))
         return [{ label: '启动器', value: launchers.join('、') || '未找到' },
           { label: '运行范围', value: instanceRun === '全部实例' ? '全部参与实例' : '仅运行当前实例' },
           { label: '结束后操作', value: String(nativeAfterDone) }]

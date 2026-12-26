@@ -1,17 +1,19 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
+import type { InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
 import type { AdapterSpec, ManagedFiles, RunCredentials, TargetClose } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { NonRetryableError, type RunTarget } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { executableField, optionalText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { optionalText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
 import { accountCredentials, hasCredentials, prepareZenlessAccount } from './zenless-account.ts'
 import { appCatalog, groupApps } from './zenless-catalog.ts'
 import {
-  registryFile, zenlessConfiguration, zenlessConfigurationComponents, zenlessIdle, zenlessNativeInstances, zenlessProgram,
+  registryFile, zenlessConfiguration, zenlessConfigurationComponents, zenlessIdle, zenlessNativeInstances,
 } from './zenless-configuration.ts'
+import { zenlessKind, zenlessProgram } from './zenless-program.ts'
 import { accountPatch, appSelection, gameFields, gameValues, isGameExecutable, writeInstance, zenlessClock, type InstanceWriter } from './zenless-instance.ts'
 import { zenlessFromLegacy } from './zenless-legacy.ts'
 import { ZenlessLog } from './zenless-log.ts'
@@ -44,12 +46,12 @@ function instanceIndex(value: unknown) {
 /** Instances a run may select, with numeric values; none in native mode, where OneDragon picks them itself. */
 const zenlessInstances: OptionSourceSpec = {
   cache: {
-    key: async ({ config }) => configurationMode(config) === 'native' ? 'native' : (await zenlessProgram(config)).installRoot,
-    watch: async ({ config }) => configurationMode(config) === 'native' ? [] : [registryFile((await zenlessProgram(config)).installRoot)],
+    key: async ({ config, installation }) => configurationMode(config) === 'native' ? 'native' : (await zenlessProgram(installation)).installRoot,
+    watch: async ({ config, installation }) => configurationMode(config) === 'native' ? [] : [registryFile((await zenlessProgram(installation)).installRoot)],
   },
-  async resolve({ config }) {
+  async resolve({ config, installation }) {
     if (configurationMode(config) === 'native') return []
-    const { instances, onlyActive } = await zenlessConfiguration((await zenlessProgram(config)).installRoot)
+    const { instances, onlyActive } = await zenlessConfiguration((await zenlessProgram(installation)).installRoot)
     return instances.filter(item => (!onlyActive || item.active === true) && instances.filter(candidate => candidate.idx === item.idx).length === 1)
       .map(item => ({ value: item.idx, label: `${item.idx} · ${typeof item.name === 'string' && item.name.trim() ? item.name : '实例'}` }))
   },
@@ -76,19 +78,19 @@ async function checkInstance(directory: string, instance: number) {
   }
 }
 
-async function prepareZenless(input: Input) {
-  const paths = await zenlessProgram(input)
+async function prepareZenless(input: Input, _previous: unknown, context?: { installation?: InstallationSnapshot }) {
+  const { installRoot } = await zenlessProgram(context?.installation)
   const mode = configurationMode(input)
-  if (mode === 'native') return { ...paths, configurationMode: mode }
+  if (mode === 'native') return { configurationMode: mode }
   const instance = instanceIndex(input.instance ?? 1)
-  await checkInstance(paths.installRoot, instance).catch(error => {
+  await checkInstance(installRoot, instance).catch(error => {
     if (error.code !== 'ENOENT') throw error
   })
-  return { ...paths, configurationMode: mode, instance, afterDone: afterDone(input) }
+  return { configurationMode: mode, instance, afterDone: afterDone(input) }
 }
 
-export async function zenlessLaunch(config: Input, account: Input) {
-  const { command, installRoot: cwd } = await zenlessProgram(config)
+export async function zenlessLaunch(config: Input, account: Input, installation: Pick<InstallationSnapshot, 'path'> | undefined) {
+  const { command, installRoot: cwd } = await zenlessProgram(installation)
   let args: string[]
   if (configurationMode(config) === 'native') {
     const { instances, onlyActive, nativeAfterDone } = await zenlessConfiguration(cwd)
@@ -139,7 +141,7 @@ async function requireElevation(signal?: AbortSignal, check: CheckElevation = wi
 export async function validateZenlessRun(script: Script, signal?: AbortSignal, check?: CheckElevation) {
   signal?.throwIfAborted()
   const config = script.adapterConfig as Input ?? {}, account = script.accountConfig as Input ?? {}
-  const launch = await zenlessLaunch(config, account)
+  const launch = await zenlessLaunch(config, account, script.installation)
   const plan = script.target
   gameValues(account)
   if (configurationMode(config) === 'native' && hasCredentials(account) && (await nativeParticipants(launch.cwd)).length > 1) {
@@ -212,21 +214,21 @@ export async function applyAccount(root: string, instance: number, account: Inpu
 const zenlessApps: OptionSourceSpec = {
   localFormat: true,
   cache: {
-    key: async ({ config }) => (await zenlessProgram(config)).installRoot,
-    watch: async ({ config }) => {
-      const { installRoot } = await zenlessProgram(config)
+    key: async ({ installation }) => (await zenlessProgram(installation)).installRoot,
+    watch: async ({ installation }) => {
+      const { installRoot } = await zenlessProgram(installation)
       return [join(installRoot, 'src', 'zzz_od', 'application'), join(installRoot, 'plugins')]
     },
     ttl: 10 * 60_000,
   },
-  async resolve({ config }) {
-    return groupApps(await appCatalog((await zenlessProgram(config)).installRoot)).map(app => ({ value: app.appId, label: app.name }))
+  async resolve({ installation }) {
+    return groupApps(await appCatalog((await zenlessProgram(installation)).installRoot)).map(app => ({ value: app.appId, label: app.name }))
   },
 }
 
 async function runZenless(script: Script, options: Parameters<AdapterSpec['run']>[1]) {
   const config = script.adapterConfig as Input ?? {}, account = script.accountConfig as Input ?? {}
-  const launch = await zenlessLaunch(config, account)
+  const launch = await zenlessLaunch(config, account, script.installation)
   const native = configurationMode(config) === 'native'
   const instance = native ? undefined : instanceIndex(account.instance ?? config.instance ?? 1)
   // Native mode lays the account over every instance OneDragon runs; one login cannot go into several of them.
@@ -324,6 +326,7 @@ function zenlessAccountTags(config: Input, account: Input) {
 
 export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } = {
   id: 'zenless', title: '绝区零 · 原生一条龙', group: '游戏专项', supports: windowsOnly,
+  installation: { kinds: [zenlessKind], required: true },
   isolation: { mode: 'managed', idle: zenlessIdle },
   exceptions: [
     { kind: 'isolation.plaintext', summary: '运行期间一条龙实例配置中含明文账号和密码',
@@ -349,11 +352,10 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
   gameClock: zenlessClock,
   description: '使用 OneDragon 启动器运行指定实例，并按配置处理运行后的游戏窗口。',
   scriptFields: [
-    executableField('OneDragon 启动器（集成或原始）'),
     { key: 'configurationMode', label: '一条龙配置来源', kind: 'select', default: 'selected', options: [
       { value: 'selected', label: '按托管及账号选择实例' }, { value: 'native', label: '一条龙原生直控' },
     ] },
-    { ...profileOption('instance', '默认一条龙实例', 'zenless.instances', 'command'), default: 1, sourceInputs: ['configurationMode'],
+    { ...profileOption('instance', '默认一条龙实例', 'zenless.instances', 'installationId'), default: 1, sourceInputs: ['configurationMode'],
       visibleWhen: { key: 'configurationMode', equals: 'selected' } },
     { key: 'afterDone', label: '结束后操作', kind: 'select', default: 'close-game', options: afterDoneOptions,
       visibleWhen: { key: 'configurationMode', equals: 'selected' } },
