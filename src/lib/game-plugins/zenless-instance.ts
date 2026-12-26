@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import type { FieldCondition } from '@auto-mas/plugin-sdk/server/fields'
+import { serverClock, type GameClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import type { Field, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { optionalText } from '../../shared/game-plugins/native.ts'
 import { appCatalog, orderedGroup, readAppGroup } from './zenless-catalog.ts'
@@ -10,6 +11,13 @@ export const regions = [
   { value: 'cn', label: '国服' }, { value: 'cn_b', label: 'B服' }, { value: 'us', label: '美服' },
   { value: 'eu', label: '欧服' }, { value: 'asia', label: '亚服' }, { value: 'twhkmo', label: '港澳台服' },
 ]
+/** Server time of each region; every server changes the game day at 04:00. */
+const regionClocks: Record<string, GameClock> = {
+  cn: serverClock('国服', 8, 4), cn_b: serverClock('B服', 8, 4), us: serverClock('美服', -5, 4),
+  eu: serverClock('欧服', 1, 4), asia: serverClock('亚服', 8, 4), twhkmo: serverClock('港澳台服', 8, 4),
+}
+/** The account's region decides its game day. Left empty it follows the CN server; the instance's own region is not read. */
+export const zenlessClock = ({ account }: Readonly<{ account: Input }>) => regionClocks[String(account.gameRegion)] ?? regionClocks.cn
 export const languages = [{ value: 'cn', label: '中文' }, { value: 'en', label: '英文' }]
 export const screenSizes = ['1920x1080', '2560x1440', '3840x2160'].map(value => ({ value, label: value }))
 export const fullScreenModes = [{ value: '0', label: '窗口' }, { value: '1', label: '全屏' }]

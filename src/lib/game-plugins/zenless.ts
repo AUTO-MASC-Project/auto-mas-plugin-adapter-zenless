@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import type { AdapterSpec, ManagedFiles, RunCredentials, TargetClose } from '@auto-mas/plugin-sdk/server/adapters'
 import type { Script } from '@auto-mas/plugin-sdk/server/execution'
-import { serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { NonRetryableError, type RunTarget } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
@@ -13,7 +12,7 @@ import { appCatalog, groupApps } from './zenless-catalog.ts'
 import {
   registryFile, zenlessConfiguration, zenlessConfigurationComponents, zenlessIdle, zenlessNativeInstances, zenlessProgram,
 } from './zenless-configuration.ts'
-import { accountPatch, appSelection, gameFields, gameValues, isGameExecutable, writeInstance, type InstanceWriter } from './zenless-instance.ts'
+import { accountPatch, appSelection, gameFields, gameValues, isGameExecutable, writeInstance, zenlessClock, type InstanceWriter } from './zenless-instance.ts'
 import { zenlessFromLegacy } from './zenless-legacy.ts'
 import { ZenlessLog } from './zenless-log.ts'
 
@@ -301,6 +300,7 @@ const gameSections: Record<string, string> = {
   gameLanguage: clientSection, useCustomWinTitle: clientSection, customWinTitle: clientSection,
 }
 const accountGameFields = (): Field[] => gameFields().map(field => ({ ...field, section: gameSections[field.key] ?? launchSection,
+  ...field.key === 'gameRegion' && { hint: '换日时间按这里选择的区服计算，均为当地 04:00；留空按国服。' },
   ...field.key === 'launchArgumentAdvance' && { level: 4 as const } }))
 
 const overrideNote = '填写的项在运行期间写入实例，留空沿用实例，结束后还原。'
@@ -346,8 +346,7 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     'zenless.apps': zenlessApps,
   },
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], desktopSession: true, close: zenlessClose },
-  // The plugin has no server field yet, so every account follows the CN server (docs/contracts/plans.md §4).
-  gameClock: serverClock('国服', 8, 4),
+  gameClock: zenlessClock,
   description: '使用 OneDragon 启动器运行指定实例，并按配置处理运行后的游戏窗口。',
   scriptFields: [
     executableField('OneDragon 启动器（集成或原始）'),
