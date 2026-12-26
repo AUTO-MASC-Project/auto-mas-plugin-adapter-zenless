@@ -267,9 +267,10 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
   }
 }
 
-/** Closes the game in the run's own session only: the main desktop and the desktop session may each run one. */
-function closeGame(desktop: boolean) {
-  if (process.platform !== 'win32') return Promise.resolve()
+/** Windows only. Closes the game in the run's own session only: the main desktop and the desktop session may each run one. */
+async function closeGame(desktop: boolean) {
+  const unsupported = windowsOnly()
+  if (unsupported) throw new Error(unsupported)
   const command = [
     'if ($env:MAS_DESKTOP) {',
     "  Add-Type -Namespace Mas -Name Session -MemberDefinition '[DllImport(\"wtsapi32.dll\")] public static extern bool WTSGetChildSessionId(out uint id);'",

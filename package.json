@@ -35,8 +35,8 @@
     "hidden": false,
     "category": "adapter",
     "description": {
-      "zh": "通过绝区零一条龙运行绝区零自动化任务",
-      "en": "Run Zenless Zone Zero automation tasks with the one-dragon assistant"
+      "zh": "通过绝区零一条龙运行绝区零自动化任务（仅支持 Windows）",
+      "en": "Run Zenless Zone Zero automation tasks with the one-dragon assistant (Windows only)"
     }
   },
   "autoMas": {
