@@ -263,14 +263,23 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
   } finally {
     // Without a selected game profile the host closes nothing (docs/contracts/targets.md §2.10). OneDragon's own `-c` is the main
     // path; this covers crashes and manual stops, as before.
-    if (launch.args.includes('-c') && options.target?.kind !== 'pc') await closeGame()
+    if (launch.args.includes('-c') && options.target?.kind !== 'pc') await closeGame(script.executionTarget === 'desktop-session')
   }
 }
 
-function closeGame() {
+/** Closes the game in the run's own session only: the main desktop and the desktop session may each run one. */
+function closeGame(desktop: boolean) {
   if (process.platform !== 'win32') return Promise.resolve()
-  return new Promise<void>(resolve => execFile('taskkill', ['/F', '/IM', 'ZenlessZoneZero.exe'],
-    { windowsHide: true, timeout: 8000 }, () => resolve()))
+  const command = [
+    'if ($env:MAS_DESKTOP) {',
+    "  Add-Type -Namespace Mas -Name Session -MemberDefinition '[DllImport(\"wtsapi32.dll\")] public static extern bool WTSGetChildSessionId(out uint id);'",
+    '  $session = [uint32]::MaxValue',
+    '  if (![Mas.Session]::WTSGetChildSessionId([ref]$session)) { $session = [uint32]::MaxValue }',
+    '} else { $session = (Get-Process -Id $PID).SessionId }',
+    'Get-Process -Name ZenlessZoneZero -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | Stop-Process -Force',
+  ].join('\n')
+  return new Promise<void>(resolve => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+    { env: { ...process.env, MAS_DESKTOP: desktop ? '1' : '' }, windowsHide: true, timeout: 15_000 }, () => resolve()))
 }
 
 /**
