@@ -9,7 +9,7 @@ import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-source
 import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
 import type { Component, Field, Input, UiRegistry } from '@auto-mas/plugin-sdk/server/ui'
 import { parseDocument } from 'yaml'
-import { openNativeEditor, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { openNativeEditor, requiredText, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { appCatalog, readAppGroup } from './zenless-catalog.ts'
 import { accountPatch, appSelection, gameFields, gameValues, readInstance, regions, writeInstance } from './zenless-instance.ts'
 import { launcherNames, zenlessProgram } from './zenless-program.ts'

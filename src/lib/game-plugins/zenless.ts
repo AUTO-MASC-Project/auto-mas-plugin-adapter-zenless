@@ -6,7 +6,7 @@ import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { NonRetryableError, type RunTarget } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { optionalText, runObservedProcess, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { optionalText, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
 import { accountCredentials, hasCredentials, prepareZenlessAccount } from './zenless-account.ts'
 import { appCatalog, groupApps } from './zenless-catalog.ts'
@@ -249,8 +249,8 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
         if (source !== 'file') return
         for (const event of log.line(line)) options.task?.(event)
       },
-      get complete() { return Boolean(log.fatal) || log.success },
-      get completionDelay() { return log.fatal ? 0 : 30_000 },
+      get complete() { return log.success },
+      get failed() { return Boolean(log.fatal) },
       finish(processError) {
         const verdict = log.verdict()
         options.result?.(log.result())
@@ -260,7 +260,7 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
         if (processError && !log.fatal && !log.launched) throw processError
         throw new Error(verdict.message)
       },
-    }, true)
+    }, { closeOnCompletion: 30_000 })
   } finally {
     // Without a selected game profile the host closes nothing (docs/contracts/targets.md §2.10). OneDragon's own `-c` is the main
     // path; this covers crashes and manual stops, as before.

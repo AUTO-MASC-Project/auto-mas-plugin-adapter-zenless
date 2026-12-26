@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import type { FieldCondition } from '@auto-mas/plugin-sdk/server/fields'
 import { serverClock, type GameClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import type { Field, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { optionalText } from '../../shared/game-plugins/native.ts'
+import { optionalText } from '@auto-mas/plugin-sdk/server/native-program'
 import { appCatalog, orderedGroup, readAppGroup } from './zenless-catalog.ts'
 import { instanceDir, readYaml } from './zenless-yaml.ts'
 
