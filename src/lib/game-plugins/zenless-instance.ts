@@ -102,6 +102,19 @@ export function accountPatch(values: ReturnType<typeof gameValues>, credentials:
 }
 
 /**
+ * The game profile's arguments as launch values. What the account fills in wins. OneDragon only passes them with its own launch
+ * arguments switched on, and puts them on a `cmd /c` line, so characters cmd acts on are refused.
+ */
+export function withGameArguments(values: ReturnType<typeof gameValues>, args: readonly string[]): { values: ReturnType<typeof gameValues>; note?: string } {
+  if (!args.length) return { values }
+  if (values.launchArgument === false || values.launchArgumentAdvance) return { values, note: '账号已设置启动参数，游戏配置中的参数未使用' }
+  if (args.some(arg => /[&|<>^%"\u0000-\u001f]/u.test(arg))) return { values, note: '游戏配置中的参数含有一条龙无法传递的字符，未使用' }
+  const [enabled, rest] = splitDx12(args.map(arg => /\s/u.test(arg) ? `"${arg}"` : arg).join(' '))
+  return { values: { ...values, launchArgument: true, launchArgumentAdvance: rest, dx12: values.dx12 ?? (enabled || undefined) },
+    note: '已把游戏配置中的启动参数交给一条龙，并在本次运行中启用一条龙的启动参数' }
+}
+
+/**
  * The filled launch values to a `game.yml` patch over the instance's current `game` values. DX12 and the advanced arguments
  * share `launch_argument_advance`, so the one left empty keeps its part of the instance value.
  */

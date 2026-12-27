@@ -77,6 +77,10 @@ function getInstance(instances: Awaited<ReturnType<typeof readRegistry>>['instan
   return selected
 }
 
+/** The programs that use the instance configuration: the launchers and the Python environment OneDragon sets up. */
+export const oneDragonPrograms = (root: string) => [...launcherNames.map(name => join(root, name)),
+  ...['python.exe', 'pythonw.exe'].map(name => join(root, '.venv', 'Scripts', name))]
+
 /** Whether a OneDragon launcher or its Python runtime from this installation is running. */
 async function oneDragonRunning(root: string) {
   const error = windowsOnly()

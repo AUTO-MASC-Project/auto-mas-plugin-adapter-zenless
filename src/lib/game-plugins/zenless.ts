@@ -6,15 +6,15 @@ import type { Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { NonRetryableError, type RunTarget } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { optionalText, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
+import { closeRunningPrograms, optionalText, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
 import { accountCredentials, hasCredentials, prepareZenlessAccount } from './zenless-account.ts'
 import { appCatalog, groupApps } from './zenless-catalog.ts'
 import {
-  registryFile, zenlessConfiguration, zenlessConfigurationComponents, zenlessIdle, zenlessNativeInstances,
+  oneDragonPrograms, registryFile, zenlessConfiguration, zenlessConfigurationComponents, zenlessIdle, zenlessNativeInstances,
 } from './zenless-configuration.ts'
 import { zenlessKind, zenlessProgram } from './zenless-program.ts'
-import { accountPatch, appSelection, gameFields, gameValues, isGameExecutable, writeInstance, zenlessClock, type InstanceWriter } from './zenless-instance.ts'
+import { accountPatch, appSelection, gameFields, gameValues, isGameExecutable, withGameArguments, writeInstance, zenlessClock, type InstanceWriter } from './zenless-instance.ts'
 import { zenlessFromLegacy } from './zenless-legacy.ts'
 import { ZenlessLog } from './zenless-log.ts'
 
@@ -182,6 +182,8 @@ function targetGamePath(target: RunTarget | undefined) {
   return gamePath(target.game.name, [target.game.executable, target.game.windowExecutable])
 }
 
+const targetArguments = (target: RunTarget | undefined) => target?.kind === 'pc' ? target.game.args : []
+
 function gamePath(name: string, candidates: (string | undefined)[]) {
   const path = candidates.find(value => value && /^(?:[a-z]:[\\/]|\\\\)/iu.test(value) && isGameExecutable(value))
   if (!path) throw new NonRetryableError(`游戏配置「${name}」没有指向游戏本体 ZenlessZoneZero.exe 的完整路径，绝区零一条龙无法用它启动游戏`)
@@ -196,7 +198,7 @@ const multipleLogins = '原生直控有多个实例参与一条龙，无法写�
  * masks the revealed credentials in logs.
  */
 export async function applyAccount(root: string, instance: number, account: Input, files: ManagedFiles, credentials: RunCredentials | undefined, target?: RunTarget) {
-  const values = gameValues(account)
+  const { values } = withGameArguments(gameValues(account), targetArguments(target))
   const login = await accountCredentials(account, credentials)
   const gamePath = targetGamePath(target)
   return writeInstance(root, instance, {
@@ -235,6 +237,9 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
   const targets = instance === undefined ? await nativeParticipants(launch.cwd) : [instance]
   if (targets.length > 1 && hasCredentials(account)) throw new NonRetryableError(multipleLogins)
   if (!options.files) throw new Error('宿主未提供托管文件会话，无法在运行期间写入一条龙实例配置')
+  await closeRunningPrograms(oneDragonPrograms(launch.cwd), { signal: options.signal, log: options.log, executionTarget: script.executionTarget })
+  const { note } = withGameArguments(gameValues(account), targetArguments(options.target))
+  if (note) options.log(note)
   for (const idx of targets) {
     const changed = await applyAccount(launch.cwd, idx, account, options.files, options.credentials, options.target)
     if (changed.length) options.log(`已按账号配置临时更新一条龙实例 ${idx}（运行结束后还原）：${changed.join('、')}`)
@@ -332,7 +337,7 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     { kind: 'isolation.plaintext', summary: '运行期间一条龙实例配置中含明文账号和密码',
       reason: '绝区零一条龙的登录功能只能读取明文账号密码',
       scope: ['config/<NN>/game_account.yml#account', 'config/<NN>/game_account.yml#password'] },
-    { kind: 'target.self-launch', summary: '游戏由绝区零一条龙启动，MASC 只提供游戏路径',
+    { kind: 'target.self-launch', summary: '游戏由绝区零一条龙启动，MASC 把游戏配置中的路径和启动参数交给它',
       reason: '一条龙要自己启动游戏并完成登录与切换账号，宿主无法代替', scope: ['pc'] },
     { kind: 'credential.handoff', summary: '运行时解密账号保存的登录账号和密码，交给绝区零一条龙用于切换账号',
       reason: '绝区零一条龙没有接收凭据的参数或接口，只能从实例配置读取明文账号密码；运行结束后由 MASC 还原，运行日志中会隐去',
@@ -348,7 +353,7 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     'zenless.native.instances': zenlessNativeInstances,
     'zenless.apps': zenlessApps,
   },
-  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], desktopSession: true, close: zenlessClose },
+  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'other' }], games: ['zenless'], desktopSession: true, close: zenlessClose },
   gameClock: zenlessClock,
   description: '使用 OneDragon 启动器运行指定实例，并按配置处理运行后的游戏窗口。',
   scriptFields: [
