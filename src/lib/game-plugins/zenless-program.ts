@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { InstallationProvider, InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
+import { releaseInstaller, type InstallationProvider, type InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
 import { existingPath } from '@auto-mas/plugin-sdk/server/native-program'
 
 /** 绝区零一条龙的脚本程序类型。 */
@@ -28,4 +28,8 @@ export const zenlessProvider: InstallationProvider = {
     await findLauncher(path)
     return { name: '绝区零一条龙' }
   },
+  install: releaseInstaller({ requires: [launcherNames[0]!] }),
+  // The package upstream recommends for a first installation: runtime, code and models included.
+  catalog: process.platform === 'win32' ? [{ id: 'zenless', label: '绝区零一条龙', description: '集成启动器完整包，含运行环境和识别模型',
+    github: { repository: 'OneDragon-Anything/ZenlessZoneZero-OneDragon', asset: name => /^ZenlessZoneZero-OneDragon-v[\d.]+-WithRuntime-Full\.zip$/iu.test(name) } }] : [],
 }
