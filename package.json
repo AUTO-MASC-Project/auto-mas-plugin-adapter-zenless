@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "AUTO-MAS zenless Cordis component",
+  "description": "MASzuran zenless Cordis component",
   "mas": {
     "hidden": false,
     "category": "adapter",

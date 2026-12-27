@@ -14,7 +14,7 @@ export async function prepareZenlessAccount(input: Input): Promise<Input> {
 /** Reveals the saved login for a run. The host masks revealed values in the run's output. */
 export async function accountCredentials(account: Input, credentials: RunCredentials | undefined) {
   if (!hasCredentials(account)) return { gameLogin: '', gamePassword: '' }
-  if (!credentials) throw new Error('当前宿主版本过旧，无法读取账号保存的登录凭据，请更新 MASC')
+  if (!credentials) throw new Error('当前宿主版本过旧，无法读取账号保存的登录凭据，请更新 MASzuran')
   return { gameLogin: await credentials.reveal('gameLogin') ?? '', gamePassword: await credentials.reveal('gamePassword') ?? '' }
 }
 
