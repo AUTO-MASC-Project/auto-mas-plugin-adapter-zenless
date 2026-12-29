@@ -99,7 +99,7 @@ export async function zenlessLaunch(config: Input, account: Input, installation:
     if (!onlyActive && !instances.some(instance => instance.active_in_od === true)) throw new Error('请至少选择一个参与一条龙的实例')
     // A filled account end action overrides OneDragon's own setting, like every other account field.
     const action = accountAfterDone(account)
-    if (!action && nativeAfterDone === '关机') throw new Error('MASzuran 调度不执行关机。请先在一条龙配置中修改结束后操作，或在账号中填写结束后操作')
+    if (!action && nativeAfterDone === '关机') throw new Error('MASuzuran 调度不执行关机。请先在一条龙配置中修改结束后操作，或在账号中填写结束后操作')
     args = ['-o', ...((action ? action === 'close-game' : nativeAfterDone === '关闭游戏') ? ['-c'] : [])]
   } else {
     const instance = instanceIndex(account.instance ?? config.instance ?? 1)
@@ -135,7 +135,7 @@ async function windowsElevation(signal?: AbortSignal): Promise<boolean> {
 }
 
 async function requireElevation(signal?: AbortSignal, check: CheckElevation = windowsElevation) {
-  if (!await check(signal)) throw new Error('绝区零一条龙启动器需要管理员权限。请用管理员终端启动 MASzuran 后端，以便调度等待游戏任务完成。')
+  if (!await check(signal)) throw new Error('绝区零一条龙启动器需要管理员权限。请用管理员终端启动 MASuzuran 后端，以便调度等待游戏任务完成。')
 }
 
 export async function validateZenlessRun(script: Script, signal?: AbortSignal, check?: CheckElevation) {
@@ -337,10 +337,10 @@ export const zenless: AdapterSpec & { accountTags: typeof zenlessAccountTags } =
     { kind: 'isolation.plaintext', summary: '运行期间一条龙实例配置中含明文账号和密码',
       reason: '绝区零一条龙的登录功能只能读取明文账号密码',
       scope: ['config/<NN>/game_account.yml#account', 'config/<NN>/game_account.yml#password'] },
-    { kind: 'target.self-launch', summary: '游戏由绝区零一条龙启动，MASzuran 把游戏配置中的路径和启动参数交给它',
+    { kind: 'target.self-launch', summary: '游戏由绝区零一条龙启动，MASuzuran 把游戏配置中的路径和启动参数交给它',
       reason: '一条龙要自己启动游戏并完成登录与切换账号，宿主无法代替', scope: ['pc'] },
     { kind: 'credential.handoff', summary: '运行时解密账号保存的登录账号和密码，交给绝区零一条龙用于切换账号',
-      reason: '绝区零一条龙没有接收凭据的参数或接口，只能从实例配置读取明文账号密码；运行结束后由 MASzuran 还原，运行日志中会隐去',
+      reason: '绝区零一条龙没有接收凭据的参数或接口，只能从实例配置读取明文账号密码；运行结束后由 MASuzuran 还原，运行日志中会隐去',
       scope: ['gameLogin', 'gamePassword'] },
     { kind: 'option.local-format', summary: '一条龙任务列表解析一条龙 Python 源码中的常量声明',
       reason: '任务目录解析一条龙源码中的常量声明', scope: ['zenless.apps'] },

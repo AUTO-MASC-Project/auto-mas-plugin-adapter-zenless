@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "MASzuran zenless Cordis component",
+  "description": "MASuzuran zenless Cordis component",
   "mas": {
     "hidden": false,
     "category": "adapter",

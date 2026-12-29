@@ -86,7 +86,7 @@ export function gameValues(input: Input) {
 }
 
 /**
- * MASzuran account values to a `game_account.yml` patch, like the upstream `user_field_patch`: only the keys that are filled in are
+ * MASuzuran account values to a `game_account.yml` patch, like the upstream `user_field_patch`: only the keys that are filled in are
  * written, everything else keeps the instance value.
  */
 export function accountPatch(values: ReturnType<typeof gameValues>, credentials: { account?: string; password?: string } = {}) {
