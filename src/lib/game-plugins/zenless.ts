@@ -8,6 +8,7 @@ import { NonRetryableError, type RunTarget } from '@auto-mas/plugin-sdk/server/r
 import type { Field, FormSection, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { closeRunningPrograms, optionalText, runObservedProcess, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
+import { errorText, runLogger, type RunLogger } from '@auto-mas/plugin-sdk/server/logging'
 import { accountCredentials, hasCredentials, prepareZenlessAccount } from './zenless-account.ts'
 import { appCatalog, groupApps } from './zenless-catalog.ts'
 import {
@@ -237,14 +238,18 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
   const targets = instance === undefined ? await nativeParticipants(launch.cwd) : [instance]
   if (targets.length > 1 && hasCredentials(account)) throw new NonRetryableError(multipleLogins)
   if (!options.files) throw new Error('宿主未提供托管文件会话，无法在运行期间写入一条龙实例配置')
-  await closeRunningPrograms(oneDragonPrograms(launch.cwd), { signal: options.signal, log: options.log, executionTarget: script.executionTarget })
+  const logger = runLogger(options)
+  await closeRunningPrograms(oneDragonPrograms(launch.cwd), { signal: options.signal, logger, executionTarget: script.executionTarget })
   const { note } = withGameArguments(gameValues(account), targetArguments(options.target))
-  if (note) options.log(note)
+  if (note) logger.warn(note)
   for (const idx of targets) {
     const changed = await applyAccount(launch.cwd, idx, account, options.files, options.credentials, options.target)
-    if (changed.length) options.log(`已按账号配置临时更新一条龙实例 ${idx}（运行结束后还原）：${changed.join('、')}`)
+    if (changed.length) logger.info(`已按账号配置临时更新一条龙实例 ${idx}（运行结束后还原）：${changed.join('、')}`)
   }
-  const catalog = await appCatalog(launch.cwd).catch(() => [])
+  const catalog = await appCatalog(launch.cwd).catch(error => {
+    logger.warn(`读取一条龙任务列表失败，任务名称可能显示不全：${errorText(error)}`)
+    return []
+  })
   const names = new Map((await zenlessConfiguration(launch.cwd)).instances.map(item => [item.idx, typeof item.name === 'string' && item.name.trim() ? item.name.trim() : '实例']))
   const log = new ZenlessLog(new Set(catalog.map(app => app.name)), idx => `实例 ${idx} · ${names.get(idx) ?? '实例'}`, instance)
   const { logs, ...command } = launch
@@ -269,12 +274,12 @@ async function runZenless(script: Script, options: Parameters<AdapterSpec['run']
   } finally {
     // Without a selected game profile the host closes nothing (docs/contracts/targets.md §2.10). OneDragon's own `-c` is the main
     // path; this covers crashes and manual stops, as before.
-    if (launch.args.includes('-c') && options.target?.kind !== 'pc') await closeGame(script.executionTarget === 'desktop-session')
+    if (launch.args.includes('-c') && options.target?.kind !== 'pc') await closeGame(script.executionTarget === 'desktop-session', logger)
   }
 }
 
 /** Windows only. Closes the game in the run's own session only: the main desktop and the desktop session may each run one. */
-async function closeGame(desktop: boolean) {
+async function closeGame(desktop: boolean, logger: RunLogger) {
   const unsupported = windowsOnly()
   if (unsupported) throw new Error(unsupported)
   const command = [
@@ -286,7 +291,10 @@ async function closeGame(desktop: boolean) {
     'Get-Process -Name ZenlessZoneZero -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | Stop-Process -Force',
   ].join('\n')
   return new Promise<void>(resolve => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
-    { env: { ...process.env, MAS_DESKTOP: desktop ? '1' : '' }, windowsHide: true, timeout: 15_000 }, () => resolve()))
+    { env: { ...process.env, MAS_DESKTOP: desktop ? '1' : '' }, windowsHide: true, timeout: 15_000 }, error => {
+      if (error) logger.warn('关闭绝区零失败，游戏可能还在运行')
+      resolve()
+    }))
 }
 
 /**
